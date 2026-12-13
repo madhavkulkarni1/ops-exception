@@ -1,0 +1,327 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #f1f3f4;
+  color: #202124;
+  font-family: "Segoe UI", Roboto, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  min-height: 100vh;
+  background-color: #f1f3f4;
+  color: #202124;
+}
+
+main > div {
+  max-width: 1024px;
+  margin: 0 auto;
+  padding: 32px 24px;
+}
+
+main > div > * + * {
+  margin-top: 20px;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background-color: #ffffff;
+  border: 1px solid #dadce0;
+  border-radius: 16px;
+  padding: 16px 20px;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.08);
+}
+
+header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 500;
+  color: #202124;
+  letter-spacing: -0.01em;
+}
+
+header p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #5f6368;
+}
+
+[role="tablist"] {
+  display: inline-flex;
+  align-items: center;
+  background-color: #f8f9fa;
+  border: 1px solid #dadce0;
+  border-radius: 9999px;
+  padding: 4px;
+  gap: 2px;
+}
+
+[role="tab"] {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #5f6368;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+[role="tab"]:hover {
+  background-color: rgba(232, 234, 237, 0.7);
+  color: #202124;
+}
+
+[role="tab"][aria-selected="true"] {
+  background-color: #d3e3fd;
+  color: #041e49;
+}
+
+main > div > div:nth-child(2) {
+  background-color: #ffffff;
+  border: 1px solid #dadce0;
+  border-radius: 9999px;
+  padding: 8px 16px;
+  font-size: 12px;
+  color: #5f6368;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.06);
+}
+
+main > div > div:nth-child(3) {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+  align-items: start;
+}
+
+@media (min-width: 1024px) {
+  main > div > div:nth-child(3):has(form) {
+    grid-template-columns: 5fr 7fr;
+  }
+}
+
+section {
+  background-color: #ffffff;
+  border: 1px solid #dadce0;
+  border-radius: 16px;
+  padding: 20px;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.08);
+}
+
+section h2 {
+  margin: 0 0 14px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #202124;
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12px;
+}
+
+form > div:has(> .grid-cols-2),
+form .grid-cols-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+form label {
+  display: block;
+  color: #5f6368;
+  margin-bottom: 4px;
+}
+
+form input[type="text"],
+form input[type="number"],
+form input:not([type="checkbox"]) {
+  width: 100%;
+  background-color: #f8f9fa;
+  color: #202124;
+  border: 1px solid #dadce0;
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 12px;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+form input:focus,
+section input:focus {
+  outline: none;
+  background-color: #ffffff;
+  border-color: #1a73e8;
+}
+
+form label:has(input[type="checkbox"]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 0;
+  color: #3c4043;
+  cursor: pointer;
+}
+
+form input[type="checkbox"] {
+  accent-color: #1a73e8;
+  cursor: pointer;
+}
+
+form button[type="submit"] {
+  width: 100%;
+  border: 0;
+  border-radius: 9999px;
+  background-color: #1a73e8;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 10px 16px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+form button[type="submit"]:hover {
+  background-color: #1765cc;
+}
+
+section > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+section > div:first-child h2 {
+  margin: 0;
+}
+
+section > div:first-child > span:last-child {
+  background-color: #f1f3f4;
+  color: #5f6368;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 10px;
+  border-radius: 9999px;
+}
+
+section > div:nth-child(2) {
+  border: 1px solid #dadce0;
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+section > div:nth-child(2) > button {
+  width: 100%;
+  appearance: none;
+  border: 0;
+  border-bottom: 1px solid #e8eaed;
+  background-color: #ffffff;
+  color: #202124;
+  text-align: left;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+section > div:nth-child(2) > button:last-child {
+  border-bottom: 0;
+}
+
+section > div:nth-child(2) > button:hover {
+  background-color: #f8f9fa;
+}
+
+section > div:nth-child(2) > button > span:last-child {
+  border-radius: 9999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background-color: #e8eaed;
+  color: #3c4043;
+  border: 1px solid #dadce0;
+  white-space: nowrap;
+}
+
+section > div:nth-child(3) {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid #e8eaed;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+section > div:nth-child(3) h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: #202124;
+}
+
+section > div:nth-child(3) p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #3c4043;
+}
+
+section > div:nth-child(3) input[type="text"],
+section > div:nth-child(3) input:not([type="checkbox"]) {
+  flex: 1;
+  background-color: #f8f9fa;
+  color: #202124;
+  border: 1px solid #dadce0;
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+section > div:nth-child(3) > div:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+section > div:nth-child(3) button {
+  appearance: none;
+  border: 0;
+  border-radius: 9999px;
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #ffffff;
+  background-color: #1e8e3e;
+  cursor: pointer;
+}
+
+section > div:nth-child(3) button:nth-of-type(2) {
+  background-color: #d93025;
+}
+
+section > div:nth-child(3) button:nth-of-type(3) {
+  background-color: #e37400;
+}
+
+.font-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
