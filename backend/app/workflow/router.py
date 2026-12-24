@@ -7,6 +7,7 @@ from app.auth.dependencies import Identity, require_permission
 from app.shared.database import get_db_session
 from app.shared.errors import DomainError
 from app.shared.models import new_id
+from app.workflow.exceptions import get_exception_detail, list_exceptions
 from app.workflow.schemas import (
     ApprovalResolveRequest,
     ApprovalResolveResponse,
@@ -16,7 +17,6 @@ from app.workflow.schemas import (
     WorkflowRunRequest,
     WorkflowRunResponse,
 )
-from app.workflow.exceptions import get_exception_detail, list_exceptions
 from app.workflow.service import (
     get_approval_tasks,
     resolve_hitl_approval,

@@ -95,7 +95,7 @@ async def test_exception_queue_filters_paginates_and_is_tenant_scoped(monkeypatc
             session,
             tenant_id="tenant_a",
             vendor="Vendor B",
-            amount_min=Decimal("8000"),
+            amount_min=Decimal(8000),
             exception_type="over_cap",
         )
         assert filtered["total"] == 1

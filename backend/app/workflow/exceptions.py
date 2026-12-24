@@ -174,7 +174,7 @@ async def get_exception_detail(
 
     amount_difference = invoice.amount - po.authorized_amount if po else None
     drift_pct = (
-        (abs(amount_difference) / po.authorized_amount * Decimal("100")).quantize(Decimal("0.01"))
+        (abs(amount_difference) / po.authorized_amount * Decimal(100)).quantize(Decimal("0.01"))
         if po and po.authorized_amount > 0
         else None
     )
