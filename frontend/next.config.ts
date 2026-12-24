@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
-const backendUrl = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
+const rawBackendUrl = process.env.BACKEND_URL?.trim() || "http://127.0.0.1:8000";
+const backendUrl = /^https?:\/\//i.test(rawBackendUrl)
+  ? rawBackendUrl
+  : `https://${rawBackendUrl}`;
 
 const nextConfig: NextConfig = {
   output: "standalone",
