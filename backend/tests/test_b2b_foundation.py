@@ -706,4 +706,8 @@ async def test_concurrent_postgres_bill_number_allocation() -> None:
                 )
                 await session.commit()
     finally:
+        # Leave the shared PostgreSQL test database clean for migration tests.
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.execute(text("DROP SEQUENCE IF EXISTS global_bill_number_seq"))
         await engine.dispose()
