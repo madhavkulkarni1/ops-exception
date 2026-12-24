@@ -18,6 +18,11 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Alembic's default version column is VARCHAR(32); this revision id is longer.
+    # Widen it before Alembic writes the new version row on PostgreSQL.
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute("ALTER TABLE alembic_version ALTER COLUMN version_num TYPE VARCHAR(128)")
+
     with op.batch_alter_table("entity_documents") as batch:
         batch.add_column(
             sa.Column(
