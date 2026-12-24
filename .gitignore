@@ -5,3 +5,30 @@ __pycache__/
 .env
 .env.*
 !.env.example
+
+# Local databases and SQLite runtime files
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Python generated metadata and caches
+*.egg-info/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Frontend generated files
+frontend/tsconfig.tsbuildinfo
+
+# Local PowerShell and temporary development artifacts
+Microsoft/
+_tmp_patch.py
+append_part1.py
+build_page.py
+build_page_2.py
+jsx_part_*.txt
+
+# Local empty placeholder file
+frontend/New Text Document.txt
