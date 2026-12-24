@@ -1,24 +1,48 @@
 from collections.abc import AsyncGenerator
-from decimal import Decimal
-from httpx import ASGITransport, AsyncClient
+
 import pytest
+from auth_helpers import login_client, seed_user
+from httpx import ASGITransport, AsyncClient
+from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.main import create_app
 from app.policy.engine import compute_bank_fingerprint
 from app.shared.database import Base, get_db_session
-from app.shared.models import Invoice, PurchaseOrder, Vendor
 from app.workflow import service as workflow_service
+
+PASSWORD = "ValidPassw0rd!123"
 
 
 @pytest.fixture
 async def api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[AsyncClient, None]:
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
-    session_factory = async_sessionmaker(bind=test_engine, class_=AsyncSession, expire_on_commit=False)
-    monkeypatch.setattr(workflow_service, "_SHARED_CHECKPOINTER", None)
+    session_factory = async_sessionmaker(
+        bind=test_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+    await seed_user(
+        session_factory,
+        email="admin@test.example",
+        password=PASSWORD,
+        role="admin",
+        tenant_id="tenant_default",
+    )
+
+    # Isolated in-memory checkpoint storage for this test.
+    test_checkpointer = MemorySaver()
+
+    monkeypatch.setattr(
+        workflow_service,
+        "get_checkpointer",
+        lambda: test_checkpointer,
+    )
+
     app = create_app()
 
     async def override_session() -> AsyncGenerator[AsyncSession, None]:
@@ -27,14 +51,19 @@ async def api_client(monkeypatch: pytest.MonkeyPatch) -> AsyncGenerator[AsyncCli
 
     app.dependency_overrides[get_db_session] = override_session
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        yield ac
-
-    await test_engine.dispose()
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as ac:
+            yield ac
+    finally:
+        await test_engine.dispose()
 
 
 @pytest.mark.asyncio
 async def test_eval_suite_policy_exceptions_and_hitl_decisions(api_client: AsyncClient) -> None:
+    await login_client(api_client, email="admin@test.example", password=PASSWORD)
     fp = compute_bank_fingerprint("ACCT-500", "IFSC01")
 
     # Seed vendor + PO via session override endpoint pattern through HTTP test cases
@@ -105,6 +134,7 @@ async def test_eval_suite_policy_exceptions_and_hitl_decisions(api_client: Async
 
 @pytest.mark.asyncio
 async def test_eval_suite_duplicate_payload_and_replay_idempotency(api_client: AsyncClient) -> None:
+    await login_client(api_client, email="admin@test.example", password=PASSWORD)
     base_payload = {
         "idempotency_key": "idem-dup-check-1",
         "invoice_number": "INV-DUP-1",

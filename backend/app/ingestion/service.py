@@ -1,11 +1,19 @@
 import hashlib
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingestion.schemas import InvoiceIngestionRequest, InvoiceIngestionResponse
 from app.shared.config import redact_text
-from app.shared.models import AuditEvent, IdempotencyKey, Invoice, OutboxMessage, TraceSpan, new_id
+from app.shared.models import (
+    AuditEvent,
+    IdempotencyKey,
+    Invoice,
+    OutboxMessage,
+    TraceSpan,
+    new_id,
+)
 
 
 async def ingest_invoice(
@@ -126,3 +134,18 @@ async def ingest_invoice(
         correlation_id=correlation_id,
         idempotent_replay=False,
     )
+
+
+async def list_invoices(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    limit: int = 50,
+) -> list[Invoice]:
+    stmt = (
+        select(Invoice)
+        .where(Invoice.tenant_id == tenant_id)
+        .order_by(Invoice.created_at.desc())
+        .limit(limit)
+    )
+    return (await session.scalars(stmt)).all()

@@ -1,7 +1,7 @@
-from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import re
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 
 from app.shared.config import redact_text, settings
 
@@ -86,8 +86,8 @@ def evaluate_invoice_policy(
             reasons.append("po_not_open")
         if po_currency and po_currency.upper() != invoice_currency.upper():
             reasons.append("currency_mismatch")
-        if po_authorized_amount is not None and po_authorized_amount > Decimal("0"):
-            raw_drift = (abs(invoice_amount - po_authorized_amount) / po_authorized_amount) * Decimal("100")
+        if po_authorized_amount is not None and po_authorized_amount > Decimal(0):
+            raw_drift = (abs(invoice_amount - po_authorized_amount) / po_authorized_amount) * Decimal(100)
             drift_pct = raw_drift.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             if drift_pct > tol:
                 reasons.append("amount_drift")

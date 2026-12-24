@@ -1,0 +1,85 @@
+        {activeTab === "invoices" && (
+          <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-semibold text-[#111827]">Invoice Ledger</h3>
+                <p className="text-xs text-[#6B7280]">All ingested invoices filtered by tenant context.</p>
+              </div>
+
+              <div className="flex items-center space-x-3 w-full sm:w-auto">
+                <input
+                  type="text"
+                  placeholder="Search invoice or vendor..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="px-3 py-1.5 border border-[#D1D5DB] rounded-xl text-xs w-full sm:w-64 focus:outline-none focus:border-[#1A73E8]"
+                />
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="px-3 py-1.5 border border-[#D1D5DB] rounded-xl text-xs bg-white focus:outline-none focus:border-[#1A73E8]"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="ingested">ingested</option>
+                  <option value="pending_hitl">pending_hitl</option>
+                  <option value="approved">approved</option>
+                  <option value="rejected">rejected</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-[#E5E7EB] rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#F9FAFB] text-[#6B7280] font-semibold border-b border-[#E5E7EB]">
+                  <tr>
+                    <th className="p-3">Invoice #</th>
+                    <th className="p-3">Vendor</th>
+                    <th className="p-3">PO Number</th>
+                    <th className="p-3">Amount</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Created At</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB]">
+                  {filteredInvoices.map((inv) => (
+                    <tr key={inv.id} className="hover:bg-[#F9FAFB] transition-colors">
+                      <td className="p-3 font-medium text-[#111827]">{inv.invoice_number}</td>
+                      <td className="p-3 text-[#374151]">{inv.vendor_name}</td>
+                      <td className="p-3 font-mono text-[#6B7280]">{inv.po_number || "—"}</td>
+                      <td className="p-3 font-semibold text-[#111827]">{inv.currency} {Number(inv.amount).toLocaleString()}</td>
+                      <td className="p-3">
+                        <span className={"px-2.5 py-0.5 rounded-full text-[11px] font-mono " + (
+                          inv.status === 'approved' ? 'bg-[#E6F4EA] text-[#137333]' :
+                          inv.status === 'rejected' ? 'bg-[#FCE8E6] text-[#C5221F]' :
+                          'bg-[#FEF7E0] text-[#B06000]'
+                        )}>
+                          {inv.status}
+                        </span>
+                      </td>
+                      <td className="p-3 text-[#6B7280]">{new Date(inv.created_at).toLocaleString()}</td>
+                      <td className="p-3 text-right">
+                        <button
+                          onClick={() => {
+                            setSelectedInvoiceId(inv.id);
+                            setActiveTab("audit");
+                          }}
+                          className="px-2.5 py-1 text-xs font-medium text-[#1A73E8] bg-[#E8F0FE] rounded-lg hover:bg-[#D2E3FC] transition-colors"
+                        >
+                          Audit & Trace
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredInvoices.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-[#6B7280]">
+                        No matching invoices found.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}

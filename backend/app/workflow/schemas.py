@@ -1,4 +1,5 @@
 from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -50,3 +51,44 @@ class ApprovalTaskItem(BaseModel):
     reason_code: str
     task_status: str
     invoice_status: str
+
+
+class ExceptionQueueItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str
+    invoice_id: str
+    invoice_number: str
+    vendor_name: str
+    amount: str
+    currency: str
+    status: str
+    task_status: str
+    reason_codes: list[str]
+    severity: Literal["low", "medium", "high"]
+    created_at: str
+
+
+class ExceptionQueueResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[ExceptionQueueItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class ExceptionDetailResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invoice: dict
+    task: dict | None
+    purchase_order: dict | None
+    amount_difference: str | None
+    amount_drift_pct: str | None
+    policy_results: list[dict]
+    evidence: list[dict]
+    sanitized_notes: str
+    notes_available: bool
+    auto_approve_cap: str
+    amount_drift_tolerance_pct: str

@@ -1,0 +1,68 @@
+        {activeTab === "audit" && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-[#111827]">Audit Trail & Trace Spans</h3>
+                  <p className="text-xs text-[#6B7280]">Select an invoice from the ledger to inspect verifiable audit events and execution traces.</p>
+                </div>
+                <select
+                  value={selectedInvoiceId || ""}
+                  onChange={(e) => setSelectedInvoiceId(e.target.value || null)}
+                  className="px-3 py-1.5 border border-[#D1D5DB] rounded-xl text-xs bg-white focus:outline-none focus:border-[#1A73E8]"
+                >
+                  <option value="">Select Invoice...</option>
+                  {invoices.map((inv) => (
+                    <option key={inv.id} value={inv.id}>
+                      {inv.invoice_number} ({inv.vendor_name})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {selectedInvoiceId && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs p-6 space-y-4">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Audit Events</h4>
+                  <div className="space-y-3">
+                    {auditEvents.map((evt) => (
+                      <div key={evt.id} className="p-3 border border-[#E5E7EB] rounded-xl bg-[#F9FAFB] space-y-1 text-xs">
+                        <div className="flex items-center justify-between font-medium">
+                          <span className="text-[#111827]">{evt.action}</span>
+                          <span className="text-[10px] font-mono text-[#6B7280]">Actor: {evt.actor}</span>
+                        </div>
+                        <p className="text-[#4B5563] font-mono text-[11px]">{evt.detail_redacted}</p>
+                      </div>
+                    ))}
+                    {auditEvents.length === 0 && !loadingAudit && (
+                      <p className="text-xs text-[#6B7280] py-4 text-center">No audit events recorded for this invoice.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs p-6 space-y-4">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">Trace Spans</h4>
+                  <div className="space-y-3">
+                    {traceSpans.map((span) => (
+                      <div key={span.id} className="p-3 border border-[#E5E7EB] rounded-xl bg-[#F9FAFB] space-y-1 text-xs">
+                        <div className="flex items-center justify-between font-medium">
+                          <span className="text-[#111827]">{span.span_name}</span>
+                          <span className={"px-2 py-0.5 rounded-full text-[10px] font-mono " + (
+                            span.status === 'ok' ? 'bg-[#E6F4EA] text-[#137333]' : 'bg-[#FEF7E0] text-[#B06000]'
+                          )}>
+                            {span.status}
+                          </span>
+                        </div>
+                        <p className="text-[#4B5563] font-mono text-[11px]">{span.summary_redacted}</p>
+                      </div>
+                    ))}
+                    {traceSpans.length === 0 && !loadingAudit && (
+                      <p className="text-xs text-[#6B7280] py-4 text-center">No trace spans available for correlation ID.</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}

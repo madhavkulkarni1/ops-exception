@@ -1,4 +1,37 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
+const CSRF_COOKIE = "opsex_csrf";
+
+let csrfToken = "";
+
+export type Role = "admin" | "analyst" | "approver" | "auditor";
+
+export interface CurrentUser {
+  user_id: string;
+  email: string;
+  tenant_id: string;
+  role: Role;
+  csrf_token: string;
+  permissions: string[];
+}
+
+export interface AdminUser {
+  user_id: string;
+  email: string;
+  tenant_id: string;
+  role: Role;
+  is_active: boolean;
+  created_at: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
 
 export interface InvoiceIngestionPayload {
   idempotency_key: string;
@@ -56,40 +89,174 @@ export interface TraceSpanItem {
   summary_redacted: string;
 }
 
-function buildHeaders(tenantId: string, actorId: string): HeadersInit {
-  return {
-    "Content-Type": "application/json",
-    "X-Tenant-Id": tenantId || "tenant_default",
-    "X-Actor-Id": actorId || "ops_operator",
-  };
+export interface InvoiceItemItem {
+  id: string;
+  tenant_id: string;
+  invoice_number: string;
+  vendor_name: string;
+  po_number: string | null;
+  amount: string;
+  currency: string;
+  payload_hash: string;
+  status: string;
+  created_at: string;
+}
+
+function setCsrfToken(token: string) {
+  csrfToken = token;
+}
+
+function readCookie(name: string): string {
+  if (typeof document === "undefined") return "";
+  const prefix = `${name}=`;
+  const found = document.cookie.split("; ").find((row) => row.startsWith(prefix));
+  return found ? decodeURIComponent(found.slice(prefix.length)) : "";
+}
+
+function currentCsrfToken(): string {
+  if (!csrfToken) {
+    csrfToken = readCookie(CSRF_COOKIE);
+  }
+  return csrfToken;
 }
 
 async function parseResponse<T>(res: Response): Promise<T> {
-  const data = await res.json();
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
   if (!res.ok) {
-    throw new Error(data?.detail || data?.title || `Request failed (${res.status})`);
+    const payload = data as { detail?: string; title?: string } | null;
+    const message = payload?.detail || payload?.title || `Request failed (${res.status})`;
+    throw new ApiError(message, res.status);
   }
   return data as T;
 }
 
-export async function ingestAndEvaluateInvoice(
-  payload: InvoiceIngestionPayload,
-  extras: { bank_account?: string; routing_code?: string },
-  tenantId: string,
-  actorId: string
-): Promise<{ ingestion: InvoiceIngestionResult; evaluation: WorkflowEvaluationResult }> {
-  const headers = buildHeaders(tenantId, actorId);
+let refreshPromise: Promise<boolean> | null = null;
 
-  const ingestRes = await fetch(`${API_BASE}/v1/ingestion/invoices`, {
+async function tryRefresh(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const headers: Record<string, string> = {};
+        const csrf = currentCsrfToken();
+        if (csrf) headers["X-CSRF-Token"] = csrf;
+        const res = await fetch(`${API_BASE}/v1/auth/refresh`, {
+          method: "POST",
+          headers,
+          credentials: "include",
+          cache: "no-store",
+        });
+        if (!res.ok) return false;
+        const data = (await res.json()) as CurrentUser;
+        if (data?.csrf_token) setCsrfToken(data.csrf_token);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
+
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  retryOnUnauthorized = true
+): Promise<T> {
+  const send = async () => {
+    const headers = new Headers(init.headers);
+    if (init.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const method = (init.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      const csrf = currentCsrfToken();
+      if (csrf) headers.set("X-CSRF-Token", csrf);
+    }
+    return fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
+  };
+
+  let res = await send();
+  if (res.status === 401 && retryOnUnauthorized) {
+    const refreshed = await tryRefresh();
+    if (refreshed) {
+      res = await send();
+    }
+  }
+  return parseResponse<T>(res);
+}
+
+export async function login(email: string, password: string, tenantId?: string): Promise<CurrentUser> {
+  const body: Record<string, string> = { email, password };
+  if (tenantId) body.tenant_id = tenantId;
+  const data = await apiFetch<CurrentUser>(
+    "/v1/auth/login",
+    { method: "POST", body: JSON.stringify(body) },
+    false
+  );
+  setCsrfToken(data.csrf_token);
+  return data;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await apiFetch<void>("/v1/auth/logout", { method: "POST" }, false);
+  } finally {
+    setCsrfToken("");
+  }
+}
+
+export async function fetchCurrentUser(): Promise<CurrentUser | null> {
+  try {
+    const data = await apiFetch<CurrentUser>("/v1/auth/me");
+    setCsrfToken(data.csrf_token);
+    return data;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) return null;
+    throw e;
+  }
+}
+
+export async function fetchUsers(): Promise<AdminUser[]> {
+  return apiFetch<AdminUser[]>("/v1/admin/users");
+}
+
+export async function createUser(payload: { email: string; password: string; role: Role }): Promise<AdminUser> {
+  return apiFetch<AdminUser>("/v1/admin/users", {
     method: "POST",
-    headers,
     body: JSON.stringify(payload),
   });
-  const ingestion = await parseResponse<InvoiceIngestionResult>(ingestRes);
+}
 
-  const evalRes = await fetch(`${API_BASE}/v1/workflow/invoices/evaluate`, {
+export async function updateUserRole(userId: string, role: Role): Promise<AdminUser> {
+  return apiFetch<AdminUser>(`/v1/admin/users/${encodeURIComponent(userId)}/role`, {
+    method: "PATCH",
+    body: JSON.stringify({ role }),
+  });
+}
+
+export async function ingestAndEvaluateInvoice(
+  payload: InvoiceIngestionPayload,
+  extras: { bank_account?: string; routing_code?: string }
+): Promise<{ ingestion: InvoiceIngestionResult; evaluation: WorkflowEvaluationResult }> {
+  const ingestion = await apiFetch<InvoiceIngestionResult>("/v1/ingestion/invoices", {
     method: "POST",
-    headers,
+    body: JSON.stringify(payload),
+  });
+
+  const evaluation = await apiFetch<WorkflowEvaluationResult>("/v1/workflow/invoices/evaluate", {
+    method: "POST",
     body: JSON.stringify({
       invoice_id: ingestion.invoice_id,
       correlation_id: ingestion.correlation_id,
@@ -98,57 +265,113 @@ export async function ingestAndEvaluateInvoice(
       raw_notes: payload.raw_notes || null,
     }),
   });
-  const evaluation = await parseResponse<WorkflowEvaluationResult>(evalRes);
 
   return { ingestion, evaluation };
 }
 
-export async function fetchApprovalTasks(
-  tenantId: string,
-  actorId: string
-): Promise<ApprovalTaskItem[]> {
-  const res = await fetch(`${API_BASE}/v1/approvals?limit=50`, {
-    headers: buildHeaders(tenantId, actorId),
-    cache: "no-store",
-  });
-  return parseResponse<ApprovalTaskItem[]>(res);
+export async function fetchApprovalTasks(status?: string): Promise<ApprovalTaskItem[]> {
+  const q = new URLSearchParams();
+  q.set("limit", "50");
+  if (status && status !== "all") q.set("status", status);
+  return apiFetch<ApprovalTaskItem[]>(`/v1/approvals?${q.toString()}`);
 }
 
 export async function resolveApprovalTask(
   taskId: string,
   decision: "approve" | "reject" | "request_info",
-  note: string,
-  tenantId: string,
-  actorId: string
+  note: string
 ): Promise<{ task_id: string; task_status: string; invoice_id: string; invoice_status: string }> {
-  const res = await fetch(`${API_BASE}/v1/approvals/${encodeURIComponent(taskId)}/resolve`, {
+  return apiFetch(`/v1/approvals/${encodeURIComponent(taskId)}/resolve`, {
     method: "POST",
-    headers: buildHeaders(tenantId, actorId),
     body: JSON.stringify({ decision, note }),
   });
-  return parseResponse(res);
 }
 
-export async function fetchInvoiceAudit(
-  invoiceId: string,
-  tenantId: string,
-  actorId: string
-): Promise<AuditEventItem[]> {
-  const res = await fetch(`${API_BASE}/v1/ingestion/invoices/${encodeURIComponent(invoiceId)}/audit`, {
-    headers: buildHeaders(tenantId, actorId),
-    cache: "no-store",
-  });
-  return parseResponse<AuditEventItem[]>(res);
+export async function fetchInvoiceAudit(invoiceId: string): Promise<AuditEventItem[]> {
+  return apiFetch<AuditEventItem[]>(`/v1/ingestion/invoices/${encodeURIComponent(invoiceId)}/audit`);
 }
 
-export async function fetchTraceSpans(
-  correlationId: string,
-  tenantId: string,
-  actorId: string
-): Promise<TraceSpanItem[]> {
-  const res = await fetch(`${API_BASE}/v1/ingestion/traces/${encodeURIComponent(correlationId)}`, {
-    headers: buildHeaders(tenantId, actorId),
-    cache: "no-store",
-  });
-  return parseResponse<TraceSpanItem[]>(res);
+export async function fetchTraceSpans(correlationId: string): Promise<TraceSpanItem[]> {
+  return apiFetch<TraceSpanItem[]>(`/v1/ingestion/traces/${encodeURIComponent(correlationId)}`);
+}
+
+export async function fetchInvoices(): Promise<InvoiceItemItem[]> {
+  return apiFetch<InvoiceItemItem[]>("/v1/ingestion/invoices?limit=50");
+}
+
+export interface ExceptionQueueParams {
+  search?: string;
+  status?: string;
+  vendor?: string;
+  amountMin?: string;
+  amountMax?: string;
+  exceptionType?: string;
+  sortBy?: "created_at" | "invoice_number" | "vendor_name" | "amount" | "status";
+  sortOrder?: "asc" | "desc";
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ExceptionQueueItem {
+  task_id: string;
+  invoice_id: string;
+  invoice_number: string;
+  vendor_name: string;
+  amount: string;
+  currency: string;
+  status: string;
+  task_status: string;
+  reason_codes: string[];
+  severity: "low" | "medium" | "high";
+  created_at: string;
+}
+
+export interface ExceptionQueueResponse {
+  items: ExceptionQueueItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ExceptionDetail {
+  invoice: {
+    id: string;
+    invoice_number: string;
+    vendor_name: string;
+    amount: string;
+    currency: string;
+    po_number: string | null;
+    status: string;
+    created_at: string;
+  };
+  task: { id: string; status: string; reason_codes: string[]; severity: "low" | "medium" | "high" } | null;
+  purchase_order: { po_number: string; authorized_amount: string; currency: string; status: string; vendor_name: string | null } | null;
+  amount_difference: string | null;
+  amount_drift_pct: string | null;
+  policy_results: { code: string; explanation: string; triggered: boolean }[];
+  evidence: { id: string; action: string; actor: string; detail: string; created_at: string }[];
+  sanitized_notes: string;
+  notes_available: boolean;
+  auto_approve_cap: string;
+  amount_drift_tolerance_pct: string;
+}
+
+export async function fetchExceptionQueue(params: ExceptionQueueParams = {}): Promise<ExceptionQueueResponse> {
+  const q = new URLSearchParams();
+  if (params.search) q.set("search", params.search);
+  if (params.status) q.set("status", params.status);
+  if (params.vendor) q.set("vendor", params.vendor);
+  if (params.amountMin) q.set("amount_min", params.amountMin);
+  if (params.amountMax) q.set("amount_max", params.amountMax);
+  if (params.exceptionType) q.set("exception_type", params.exceptionType);
+  if (params.sortBy) q.set("sort_by", params.sortBy);
+  if (params.sortOrder) q.set("sort_order", params.sortOrder);
+  if (params.page) q.set("page", String(params.page));
+  if (params.pageSize) q.set("page_size", String(params.pageSize));
+  const suffix = q.toString() ? `?${q.toString()}` : "";
+  return apiFetch<ExceptionQueueResponse>(`/v1/exceptions${suffix}`);
+}
+
+export async function fetchExceptionDetail(invoiceId: string): Promise<ExceptionDetail> {
+  return apiFetch<ExceptionDetail>(`/v1/exceptions/${encodeURIComponent(invoiceId)}`);
 }

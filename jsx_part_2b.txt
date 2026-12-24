@@ -1,0 +1,49 @@
+        {activeTab === "exceptions" && (
+          <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs p-6 space-y-5">
+            <div>
+              <h3 className="text-sm font-semibold text-[#111827]">Exception Queue & Variance Analysis</h3>
+              <p className="text-xs text-[#6B7280]">Invoices flagged for policy violations, missing goods receipts, or tolerance breaches.</p>
+            </div>
+
+            <div className="space-y-3">
+              {exceptionItems.map((inv) => (
+                <div key={inv.id} className="p-4 border border-[#E5E7EB] rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-[#FAFAFA]">
+                  <div className="space-y-1">
+                    <div className="flex items-center space-x-2">
+                      <span className="font-semibold text-[#111827]">{inv.invoice_number}</span>
+                      <span className="text-xs text-[#6B7280]">({inv.vendor_name})</span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[#FEE2E2] text-[#991B1B]">
+                        {inv.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#4B5563]">
+                      Amount: {inv.currency} {Number(inv.amount).toLocaleString()} | PO: {inv.po_number || "None"}
+                    </p>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={() => {
+                        setSelectedInvoiceId(inv.id);
+                        setActiveTab("audit");
+                      }}
+                      className="px-3 py-1.5 text-xs font-medium text-[#374151] bg-white border border-[#D1D5DB] rounded-lg hover:bg-[#F3F4F6]"
+                    >
+                      Inspect Audit Trail
+                    </button>
+                    <button
+                      onClick={() => setActiveTab("approvals")}
+                      className="px-3 py-1.5 text-xs font-medium text-white bg-[#1A73E8] rounded-lg hover:bg-[#1557B0]"
+                    >
+                      Review in Approvals
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {exceptionItems.length === 0 && (
+                <div className="p-8 text-center text-[#6B7280] border border-dashed border-[#E5E7EB] rounded-xl">
+                  No active exceptions in queue. All systems operating normally.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
