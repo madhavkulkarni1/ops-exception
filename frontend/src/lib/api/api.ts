@@ -1,3 +1,11 @@
+import type {
+  VendorDocument,
+  VendorFilterValues,
+  VendorPerformance,
+  VendorProfile,
+  VendorTransactions,
+} from "@/lib/vendors";
+
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 const CSRF_COOKIE = "opsex_csrf";
 
@@ -374,4 +382,130 @@ export async function fetchExceptionQueue(params: ExceptionQueueParams = {}): Pr
 
 export async function fetchExceptionDetail(invoiceId: string): Promise<ExceptionDetail> {
   return apiFetch<ExceptionDetail>(`/v1/exceptions/${encodeURIComponent(invoiceId)}`);
+}
+
+export type VendorPayload = {
+  entity_code?: string;
+  name?: string;
+  contact_name?: string | null;
+  contact_email?: string | null;
+  contact_phone?: string | null;
+  address?: string | null;
+  registration_number?: string | null;
+  tax_id?: string | null;
+};
+
+export async function fetchVendors(params: VendorFilterValues = {}): Promise<VendorProfile[]> {
+  const q = new URLSearchParams();
+  if (params.q?.trim()) q.set("q", params.q.trim());
+  if (params.status && params.status !== "all") q.set("status", params.status);
+  if (params.verificationStatus && params.verificationStatus !== "all") {
+    q.set("verification_status", params.verificationStatus);
+  }
+  const suffix = q.toString() ? `?${q.toString()}` : "";
+  return apiFetch<VendorProfile[]>(`/v1/b2b/entities/vendors${suffix}`);
+}
+
+export async function fetchVendor(vendorId: string): Promise<VendorProfile> {
+  return apiFetch<VendorProfile>(`/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}`);
+}
+
+export async function createVendor(payload: VendorPayload): Promise<VendorProfile> {
+  return apiFetch<VendorProfile>("/v1/b2b/entities/vendors", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateVendor(vendorId: string, payload: VendorPayload): Promise<VendorProfile> {
+  return apiFetch<VendorProfile>(`/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function setVendorVerification(
+  vendorId: string,
+  verificationStatus: "pending_review" | "verified" | "rejected",
+  note?: string
+): Promise<VendorProfile> {
+  return apiFetch<VendorProfile>(
+    `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/verification`,
+    {
+      method: "POST",
+      body: JSON.stringify({ verification_status: verificationStatus, note: note || null }),
+    }
+  );
+}
+
+export async function setVendorStatus(
+  vendorId: string,
+  action: "suspend" | "activate",
+  reason?: string
+): Promise<VendorProfile> {
+  return apiFetch<VendorProfile>(
+    `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/status`,
+    { method: "POST", body: JSON.stringify({ action, reason: reason || null }) }
+  );
+}
+
+export async function fetchVendorDocuments(vendorId: string): Promise<VendorDocument[]> {
+  return apiFetch<VendorDocument[]>(
+    `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/documents`
+  );
+}
+
+export async function uploadVendorDocument(
+  vendorId: string,
+  payload: { document_type: string; original_filename: string; content_base64: string }
+): Promise<VendorDocument> {
+  return apiFetch<VendorDocument>(
+    `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/documents`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+}
+
+export async function verifyVendorDocument(
+  vendorId: string,
+  documentId: string,
+  verificationStatus: "pending_review" | "verified" | "rejected",
+  note?: string
+): Promise<VendorDocument> {
+  return apiFetch<VendorDocument>(
+    `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/documents/${encodeURIComponent(documentId)}/verification`,
+    {
+      method: "POST",
+      body: JSON.stringify({ verification_status: verificationStatus, note: note || null }),
+    }
+  );
+}
+
+export async function fetchVendorTransactions(vendorId: string): Promise<VendorTransactions> {
+  return apiFetch<VendorTransactions>(
+    `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/transactions`
+  );
+}
+
+export async function fetchVendorPerformance(vendorId: string): Promise<VendorPerformance> {
+  return apiFetch<VendorPerformance>(
+    `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/performance`
+  );
+}
+
+export async function downloadVendorDocument(vendorId: string, documentId: string): Promise<Blob> {
+  const res = await fetch(
+    `${API_BASE}/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/documents/${encodeURIComponent(documentId)}/download`,
+    { credentials: "include", cache: "no-store" }
+  );
+  if (!res.ok) {
+    let message = `Request failed (${res.status})`;
+    try {
+      const data = (await res.json()) as { detail?: string; title?: string };
+      message = data.detail || data.title || message;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(message, res.status);
+  }
+  return res.blob();
 }

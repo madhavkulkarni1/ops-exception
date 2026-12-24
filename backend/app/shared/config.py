@@ -39,6 +39,16 @@ class Settings(BaseSettings):
     bank_fingerprint_salt: str = "ops_exception_dev_salt"
     graph_recursion_limit: int = 12
 
+    # B2B procurement, document storage, three-way matching and monitoring.
+    document_storage_dir: Path = (BACKEND_DIR / "documents").resolve()
+    bill_number_sequence_start: int = 1001
+    match_qty_tolerance: Decimal = Decimal("0.000")
+    match_price_tolerance: Decimal = Decimal("0.01")
+    match_tax_rate_tolerance: Decimal = Decimal("0.001")
+    match_amount_tolerance: Decimal = Decimal("0.01")
+    exception_sla_hours: int = 48
+    approval_sla_hours: int = 24
+
     # LangGraph checkpoint storage. When checkpoint_database_url is unset,
     # PostgreSQL checkpoint storage uses the same PostgreSQL server as
     # database_url. SQLite database_url keeps the SQLite checkpoint file.

@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -26,15 +27,92 @@ def new_id(prefix: str) -> str:
 
 
 class Vendor(Base):
+    """Predefined supplier entity (V001-V004). Never merged with distributors."""
+
     __tablename__ = "vendors"
-    __table_args__ = (Index("ix_vendors_tenant_name", "tenant_id", "name"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "entity_code", name="uq_vendors_tenant_entity_code"),
+        Index("ix_vendors_tenant_name", "tenant_id", "name"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("vnd"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contact_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    registration_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    tax_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     bank_fingerprint: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="pending_review", default="pending_review"
+    )
+    risk_score: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, server_default="0.00", default=Decimal("0.00")
+    )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending_review")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class Distributor(Base):
+    """Predefined customer/distributor entity (D001-D004). Separate from vendors."""
+
+    __tablename__ = "distributors"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "entity_code", name="uq_distributors_tenant_entity_code"),
+        Index("ix_distributors_tenant_name", "tenant_id", "name"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("dst"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    contact_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contact_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    contact_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    address: Mapped[str | None] = mapped_column(Text, nullable=True)
+    registration_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    tax_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="pending_review", default="pending_review"
+    )
+    risk_score: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, server_default="0.00", default=Decimal("0.00")
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class EntityDocument(Base):
+    __tablename__ = "entity_documents"
+    __table_args__ = (Index("ix_entity_documents_entity", "tenant_id", "entity_type", "entity_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("edoc"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(16), nullable=False)  # vendor | distributor
+    entity_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    document_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="pending_review", default="pending_review"
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class Product(Base):
+    __tablename__ = "products"
+    __table_args__ = (UniqueConstraint("sku", name="uq_products_sku"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("prd"))
+    sku: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
@@ -43,23 +121,129 @@ class PurchaseOrder(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "po_number", name="uq_po_tenant_number"),
         Index("ix_po_tenant_vendor", "tenant_id", "vendor_id"),
+        Index("ix_po_tenant_entity", "tenant_id", "entity_id"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("po"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     po_number: Mapped[str] = mapped_column(String(64), nullable=False)
     vendor_id: Mapped[str] = mapped_column(String(64), ForeignKey("vendors.id"), nullable=False)
+    entity_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("vendors.id"), nullable=True)
     authorized_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    subtotal: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    tax_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    total_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
+    order_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expected_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class PurchaseOrderLine(Base):
+    __tablename__ = "purchase_order_lines"
+    __table_args__ = (
+        UniqueConstraint("po_id", "sku", name="uq_pol_po_sku"),
+        Index("ix_pol_tenant_po", "tenant_id", "po_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("pol"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    po_id: Mapped[str] = mapped_column(String(64), ForeignKey("purchase_orders.id"), nullable=False)
+    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ordered_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    accepted_qty: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), nullable=False, server_default="0.000", default=Decimal("0.000")
+    )
+    rejected_qty: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), nullable=False, server_default="0.000", default=Decimal("0.000")
+    )
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tax_rate: Mapped[Decimal] = mapped_column(
+        Numeric(6, 3), nullable=False, server_default="0.000", default=Decimal("0.000")
+    )
+    line_subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    line_tax: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class GoodsReceipt(Base):
+    __tablename__ = "goods_receipts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "grn_number", name="uq_grn_tenant_number"),
+        Index("ix_grn_tenant_po", "tenant_id", "po_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("grn"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    grn_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    po_id: Mapped[str] = mapped_column(String(64), ForeignKey("purchase_orders.id"), nullable=False)
+    vendor_id: Mapped[str] = mapped_column(String(64), ForeignKey("vendors.id"), nullable=False)
+    receipt_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="recorded")
+    source_document_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_document_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    storage_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class GoodsReceiptLine(Base):
+    __tablename__ = "goods_receipt_lines"
+    __table_args__ = (
+        UniqueConstraint("grn_id", "po_line_id", name="uq_grl_grn_po_line"),
+        Index("ix_grl_tenant_sku", "tenant_id", "sku"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("grl"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    grn_id: Mapped[str] = mapped_column(String(64), ForeignKey("goods_receipts.id"), nullable=False)
+    po_line_id: Mapped[str] = mapped_column(String(64), ForeignKey("purchase_order_lines.id"), nullable=False)
+    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    received_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    accepted_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    rejected_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class InvoiceDocument(Base):
+    __tablename__ = "invoice_documents"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "sha256", name="uq_invoice_doc_tenant_sha256"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("doc"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    original_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    template_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class BillNumberCounter(Base):
+    """Portable single-row counter; PostgreSQL uses global_bill_number_seq instead."""
+
+    __tablename__ = "bill_number_counter"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    next_value: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class Invoice(Base):
     __tablename__ = "invoices"
     __table_args__ = (
         UniqueConstraint("tenant_id", "invoice_number", name="uq_invoice_tenant_number"),
+        UniqueConstraint("bill_number", name="uq_invoice_bill_number"),
         Index("ix_invoice_tenant_status", "tenant_id", "status"),
+        Index("ix_invoice_entity_supplier_number", "tenant_id", "entity_id", "supplier_invoice_number"),
+        Index("ix_invoice_tenant_bill", "tenant_id", "bill_number"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("inv"))
@@ -72,6 +256,264 @@ class Invoice(Base):
     payload_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ingested")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    # B2B supplier invoice registration fields (additive; legacy rows unaffected).
+    bill_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    supplier_invoice_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    entity_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("vendors.id"), nullable=True)
+    po_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("purchase_orders.id"), nullable=True)
+    invoice_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    subtotal: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    tax_rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 3), nullable=True)
+    tax_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2), nullable=True)
+    document_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("invoice_documents.id"), nullable=True)
+    file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    extraction_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="not_applicable", default="not_applicable"
+    )
+    validation_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="not_applicable", default="not_applicable"
+    )
+    template_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    match_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    review_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    correction_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0", default=0
+    )
+    registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class InvoiceLine(Base):
+    __tablename__ = "invoice_lines"
+    __table_args__ = (
+        UniqueConstraint("invoice_id", "line_number", name="uq_invl_invoice_line_number"),
+        Index("ix_invl_tenant_sku", "tenant_id", "sku"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("invl"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    invoice_id: Mapped[str] = mapped_column(String(64), ForeignKey("invoices.id"), nullable=False)
+    line_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tax_rate: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False)
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
+
+class InvoiceCorrection(Base):
+    """Immutable history of authorized extraction corrections."""
+
+    __tablename__ = "invoice_corrections"
+    __table_args__ = (Index("ix_invc_tenant_invoice", "tenant_id", "invoice_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("invc"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    invoice_id: Mapped[str] = mapped_column(String(64), ForeignKey("invoices.id"), nullable=False)
+    field_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    original_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    corrected_value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason_redacted: Mapped[str] = mapped_column(Text, nullable=False)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class SalesOrder(Base):
+    """Sales side references distributors exclusively."""
+
+    __tablename__ = "sales_orders"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "sales_order_number", name="uq_so_tenant_number"),
+        Index("ix_so_tenant_distributor", "tenant_id", "distributor_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("so"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    sales_order_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    distributor_id: Mapped[str] = mapped_column(String(64), ForeignKey("distributors.id"), nullable=False)
+    total_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
+    order_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class SalesOrderLine(Base):
+    __tablename__ = "sales_order_lines"
+    __table_args__ = (
+        UniqueConstraint("sales_order_id", "sku", name="uq_sol_order_sku"),
+        Index("ix_sol_tenant_sku", "tenant_id", "sku"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("sol"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    sales_order_id: Mapped[str] = mapped_column(String(64), ForeignKey("sales_orders.id"), nullable=False)
+    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    ordered_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tax_rate: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
+
+class Delivery(Base):
+    __tablename__ = "deliveries"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "delivery_number", name="uq_del_tenant_number"),
+        Index("ix_del_tenant_so", "tenant_id", "sales_order_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("del"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    delivery_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    sales_order_id: Mapped[str] = mapped_column(String(64), ForeignKey("sales_orders.id"), nullable=False)
+    distributor_id: Mapped[str] = mapped_column(String(64), ForeignKey("distributors.id"), nullable=False)
+    delivery_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="recorded")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class DeliveryLine(Base):
+    __tablename__ = "delivery_lines"
+    __table_args__ = (UniqueConstraint("delivery_id", "sales_order_line_id", name="uq_dl_delivery_so_line"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("dl"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    delivery_id: Mapped[str] = mapped_column(String(64), ForeignKey("deliveries.id"), nullable=False)
+    sales_order_line_id: Mapped[str] = mapped_column(String(64), ForeignKey("sales_order_lines.id"), nullable=False)
+    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    delivered_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    accepted_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    rejected_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+
+
+class CustomerInvoice(Base):
+    """Accounts receivable invoices issued to distributors; separate from supplier invoices."""
+
+    __tablename__ = "customer_invoices"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "customer_invoice_number", name="uq_ci_tenant_number"),
+        Index("ix_ci_tenant_distributor", "tenant_id", "distributor_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cinv"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    customer_invoice_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    distributor_id: Mapped[str] = mapped_column(String(64), ForeignKey("distributors.id"), nullable=False)
+    sales_order_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("sales_orders.id"), nullable=True)
+    delivery_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("deliveries.id"), nullable=True)
+    invoice_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tax_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    total_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="issued")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class CustomerInvoiceLine(Base):
+    __tablename__ = "customer_invoice_lines"
+    __table_args__ = (Index("ix_cil_tenant_sku", "tenant_id", "sku"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cil"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    customer_invoice_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("customer_invoices.id"), nullable=False
+    )
+    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tax_rate: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False)
+    line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
+
+class MatchingResult(Base):
+    __tablename__ = "matching_results"
+    __table_args__ = (UniqueConstraint("invoice_id", name="uq_match_invoice"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("mat"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    invoice_id: Mapped[str] = mapped_column(String(64), ForeignKey("invoices.id"), nullable=False)
+    po_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("purchase_orders.id"), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason_codes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    summary_redacted: Mapped[str] = mapped_column(Text, nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MatchingLine(Base):
+    __tablename__ = "matching_lines"
+    __table_args__ = (UniqueConstraint("matching_result_id", "invoice_line_id", name="uq_matchl_result_line"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("mtl"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    matching_result_id: Mapped[str] = mapped_column(String(64), ForeignKey("matching_results.id"), nullable=False)
+    invoice_line_id: Mapped[str] = mapped_column(String(64), ForeignKey("invoice_lines.id"), nullable=False)
+    po_line_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("purchase_order_lines.id"), nullable=True)
+    sku: Mapped[str] = mapped_column(String(32), nullable=False)
+    ordered_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    accepted_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    invoiced_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    unit_price_variance: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    tax_variance: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason_codes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class ExceptionRecord(Base):
+    __tablename__ = "exception_records"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "dedup_key", name="uq_exc_tenant_dedup_key"),
+        Index("ix_exc_tenant_status", "tenant_id", "status"),
+        Index("ix_exc_tenant_type", "tenant_id", "exception_type"),
+        Index("ix_exc_tenant_vendor", "tenant_id", "entity_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("exc"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    dedup_key: Mapped[str] = mapped_column(String(192), nullable=False)
+    exception_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    entity_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("vendors.id"), nullable=True)
+    po_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("purchase_orders.id"), nullable=True)
+    grn_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("goods_receipts.id"), nullable=True)
+    invoice_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("invoices.id"), nullable=True)
+    invoice_line_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("invoice_lines.id"), nullable=True)
+    po_line_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("purchase_order_lines.id"), nullable=True)
+    grn_line_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("goods_receipt_lines.id"), nullable=True)
+    sku: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    summary_redacted: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
+    assignee: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    investigation_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolution_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class IngestionJob(Base):
+    __tablename__ = "ingestion_jobs"
+    __table_args__ = (Index("ix_job_tenant_status", "tenant_id", "status"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("job"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    job_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    invoice_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("invoices.id"), nullable=True)
+    document_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("invoice_documents.id"), nullable=True)
+    error_redacted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class ApprovalTask(Base):

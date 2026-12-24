@@ -7,11 +7,13 @@ import {
   fetchCurrentUser, fetchExceptionDetail, fetchExceptionQueue, fetchInvoiceAudit, fetchInvoices,
   fetchTraceSpans, fetchUsers, ingestAndEvaluateInvoice, login, logout, resolveApprovalTask, updateUserRole,
 } from "@/lib/api/api";
+import VendorManagement from "@/components/VendorManagement";
 
-type Tab = "overview" | "invoices" | "exceptions" | "approvals" | "audit" | "intake" | "users";
+type Tab = "overview" | "invoices" | "vendors" | "exceptions" | "approvals" | "audit" | "intake" | "users";
 const tabs: { id: Tab; label: string; mark: string; permission?: string }[] = [
   { id: "overview", label: "Overview", mark: "◫" },
   { id: "invoices", label: "Invoices", mark: "▤" },
+  { id: "vendors", label: "Vendors", mark: "◈", permission: "b2b:view" },
   { id: "exceptions", label: "Exceptions", mark: "⚑" },
   { id: "approvals", label: "Approvals", mark: "✓", permission: "approvals:view" },
   { id: "audit", label: "Audit & traces", mark: "◎", permission: "audit:view" },
@@ -450,6 +452,10 @@ export default function OpsConsolePage() {
         {tab === "invoices" && <><div className="page-intro"><div><h2>Invoice ledger</h2><p>Search and review ingested invoice records.</p></div>{canIngest && <button className="button button-primary" onClick={() => setTab("intake")}>＋ New invoice</button>}</div>
           <section className="panel"><div className="toolbar"><input aria-label="Search invoices" placeholder="Search invoice, vendor, PO or ID…" value={query} onChange={e => setQuery(e.target.value)} /><select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All statuses</option>{[...new Set(invoices.map(x => x.status))].map(s => <option key={s} value={s}>{s.replaceAll("_", " ")}</option>)}</select><span className="result-count">{filtered.length} records</span></div><InvoiceTable rows={filtered} onSelect={id => { setSelectedId(id); if (canViewAudit) setTab("audit"); else setTab("invoices"); }} />{filtered.length === 0 && <Empty title="No matching invoices" detail="Try another search or status filter." />}</section>
         </>}
+
+        {tab === "vendors" && user.permissions.includes("b2b:view") && (
+          <VendorManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
 
         {tab === "exceptions" && <>
           <div className="page-intro"><div><h2>Exception queue</h2><p>Review flagged invoices, understand policy triggers, and inspect evidence before action.</p></div><span className="count-pill">{exceptionTotal} exceptions</span></div>
