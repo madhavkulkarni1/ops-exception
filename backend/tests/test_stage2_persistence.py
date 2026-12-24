@@ -283,9 +283,9 @@ async def test_postgres_checkpoint_survives_reopen(tmp_path: Path) -> None:
 
         async with reopened_pool.connection() as conn:
             row = await (
-                await conn.execute("SELECT count(*) FROM checkpoints")
+                await conn.execute("SELECT count(*) AS checkpoint_count FROM checkpoints")
             ).fetchone()
-            assert row is not None and row[0] > 0
+            assert row is not None and row["checkpoint_count"] > 0
     finally:
         await reopened_pool.close()
         await db_engine.dispose()
