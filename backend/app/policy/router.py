@@ -6,7 +6,8 @@ from app.auth.dependencies import Identity, require_permission
 from app.policy.rag import PolicyRAGError, ingest_policy, search_policy
 from app.shared.database import get_db_session
 from app.shared.errors import DomainError
-from app.shared.models import PolicyDocument
+from app.shared.models import AuditEvent, PolicyDocument
+from app.shared.config import redact_text, settings
 
 router = APIRouter(prefix="/v1/policies", tags=["policy-rag"])
 
@@ -20,7 +21,7 @@ async def upload_policy_document(
     identity: Identity = Depends(require_permission("policies:manage")),
 ) -> dict:
     try:
-        content = await file.read()
+        content = await file.read(settings.max_upload_bytes + 1)
         document = await ingest_policy(
             session, tenant_id=identity.tenant_id, actor=identity.email,
             filename=file.filename or "policy.txt", title=title,
@@ -30,6 +31,15 @@ async def upload_policy_document(
         raise DomainError(title="Policy ingestion failed", detail=str(exc), status_code=400) from exc
     finally:
         await file.close()
+    session.add(AuditEvent(
+        tenant_id=identity.tenant_id, actor=identity.email,
+        entity_type="policy_document", entity_id=document.id,
+        action="policy_document_indexed",
+        detail_redacted=redact_text(
+            f"title={document.title}; version={document.version}; sha256={document.sha256}"
+        ),
+    ))
+    await session.commit()
     return {
         "id": document.id, "title": document.title, "version": document.version,
         "filename": document.original_filename, "status": document.status,
