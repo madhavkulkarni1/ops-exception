@@ -14,8 +14,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
 from pgvector.sqlalchemy import Vector
+from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.database import Base
 
