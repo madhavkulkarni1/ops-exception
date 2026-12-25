@@ -20,15 +20,14 @@ from app.shared.models import (
     Vendor,
     new_id,
 )
-
-logger = logging.getLogger(__name__)
-
 from app.workflow.graph import (
     InvoiceWorkflowState,
     aresume_invoice_workflow,
     build_invoice_workflow,
     resume_invoice_workflow,
 )
+
+logger = logging.getLogger(__name__)
 
 
 async def run_invoice_guardrails(
