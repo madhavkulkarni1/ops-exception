@@ -6,8 +6,8 @@ from functools import lru_cache
 from io import BytesIO
 
 from fastembed import TextEmbedding
-from pypdf import PdfReader
 from pgvector.sqlalchemy import Vector
+from pypdf import PdfReader
 from sqlalchemy import select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
