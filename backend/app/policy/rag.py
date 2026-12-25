@@ -1,9 +1,11 @@
+import asyncio
 import hashlib
 import math
 import re
+from functools import lru_cache
 from io import BytesIO
 
-from openai import AsyncOpenAI
+from fastembed import TextEmbedding
 from pypdf import PdfReader
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +16,26 @@ from app.shared.models import PolicyChunk, PolicyDocument, new_id
 
 class PolicyRAGError(ValueError):
     pass
+
+
+@lru_cache(maxsize=1)
+def _embedder() -> TextEmbedding:
+    """Load one local CPU embedding model and reuse it across requests."""
+    return TextEmbedding(model_name=settings.policy_embedding_model)
+
+
+def _embed_sync(texts: list[str]) -> list[list[float]]:
+    vectors = _embedder().embed(texts)
+    return [vector.tolist() if hasattr(vector, "tolist") else list(vector) for vector in vectors]
+
+
+async def _embed(texts: list[str]) -> list[list[float]]:
+    if not texts:
+        return []
+    try:
+        return await asyncio.to_thread(_embed_sync, texts)
+    except Exception as exc:
+        raise PolicyRAGError("The local embedding model could not create embeddings.") from exc
 
 
 def _extract_text(filename: str, content: bytes) -> str:
@@ -52,22 +74,6 @@ def _chunk_text(text: str, max_chars: int = 1800, overlap: int = 200) -> list[tu
         if section:
             chunks.append((heading, section))
     return chunks
-
-
-def _client() -> AsyncOpenAI:
-    key = settings.openai_api_key.get_secret_value() if settings.openai_api_key else ""
-    if not key:
-        raise PolicyRAGError("OPENAI_API_KEY is not configured.")
-    return AsyncOpenAI(api_key=key)
-
-
-async def _embed(texts: list[str]) -> list[list[float]]:
-    response = await _client().embeddings.create(
-        model=settings.openai_embedding_model,
-        input=texts,
-        dimensions=settings.policy_embedding_dimensions,
-    )
-    return [item.embedding for item in response.data]
 
 
 async def ingest_policy(
