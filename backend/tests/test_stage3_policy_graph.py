@@ -51,6 +51,26 @@ def test_policy_auto_approve_and_exceptions() -> None:
     assert "over_cap" in flagged.reason_codes
 
 
+def test_policy_section_5_1_7pct_variance_requires_human_review() -> None:
+    result = evaluate_invoice_policy(
+        invoice_amount=Decimal("4280.00"),
+        invoice_currency="USD",
+        po_number="PO-7PCT",
+        po_found=True,
+        po_status="open",
+        po_authorized_amount=Decimal("4000.00"),
+        po_currency="USD",
+        vendor_known=True,
+        vendor_bank_fingerprint=None,
+        submitted_bank_fingerprint=None,
+        is_duplicate_payload=False,
+        raw_notes=None,
+    )
+    assert result.drift_pct == Decimal("7.00")
+    assert "amount_drift" in result.reason_codes
+    assert result.requires_hitl is True
+
+
 @pytest.mark.asyncio
 async def test_workflow_hitl_pause_and_resume() -> None:
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")

@@ -84,6 +84,7 @@ def _extract_text(filename: str, content: bytes) -> str:
             text = content.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise PolicyRAGError("Policy text files must use UTF-8 encoding.") from exc
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if len(text) < 40:
         raise PolicyRAGError("The policy document contains too little extractable text.")

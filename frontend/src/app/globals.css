@@ -173,4 +173,24 @@ td select { border: 1px solid #e1e6ed; border-radius: 6px; padding: 5px 7px; fon
 .vendor-history h5 { margin: 12px 0 4px; color: #344054; font-size: 10px; font-weight: 750; text-transform: uppercase; letter-spacing: .05em; }
 .vendor-history h5:first-child { margin-top: 0; }
 .field-error { display: block; margin-top: 4px; color: #c34e48; font-size: 9px; }
+.policy-requirement { margin: 6px 0 0; color: #263b5e; font-size: 10px; font-weight: 700; line-height: 1.5; }
+.ai-section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.ai-section-head h4 { margin: 0; }
+.origin-tag { display: inline-flex; align-items: center; padding: 3px 8px; border-radius: 20px; font-size: 9px; font-weight: 750; letter-spacing: .02em; }
+.origin-deterministic { background: #eef3fb; color: #3e5f8f; }
+.origin-policy { background: #eef8f2; color: #26794c; }
+.origin-ai { background: #f4effd; color: #6941c6; }
+.origin-human { background: #fff6e8; color: #a66a16; }
+.origin-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; color: #7d8898; font-size: 9px; }
+.authority-box { border: 1px solid #d9e4f7; background: #f5f8ff; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+.authority-requirement { margin: 6px 0 0; color: #263b5e; font-size: 10px; font-weight: 750; line-height: 1.5; }
+.ai-summary-text { margin: 8px 0 0; color: #344054; font-size: 11px; line-height: 1.55; }
+.advisory-box { border: 1px solid #e9defc; background: #faf7ff; border-radius: 8px; padding: 9px 11px; margin: 10px 0 0; }
+.ai-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+.ai-subhead { display: block; color: #344054; font-size: 10px; margin-bottom: 4px; }
+.ai-list { margin: 6px 0 0; padding-left: 16px; color: #475467; font-size: 10px; line-height: 1.55; }
+.ai-list li { margin: 3px 0; }
+.ai-empty { margin: 8px 0 0; color: #8993a2; font-size: 10px; }
+.human-review-status { margin: 10px 0; }
+@media (max-width: 760px) { .ai-two-col { grid-template-columns: 1fr; } .ai-section-head { flex-direction: column; } }
 @media (max-width: 900px) { .vendor-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); } .vendor-upload-row { grid-template-columns: 1fr; align-items: stretch; } }

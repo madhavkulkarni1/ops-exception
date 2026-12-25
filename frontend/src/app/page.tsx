@@ -8,6 +8,7 @@ import {
   fetchTraceSpans, fetchUsers, ingestAndEvaluateInvoice, login, logout, resolveApprovalTask, updateUserRole,
 } from "@/lib/api/api";
 import VendorManagement from "@/components/VendorManagement";
+import { buildInvestigationView, statusLabel } from "@/lib/investigation";
 
 type Tab = "overview" | "invoices" | "vendors" | "exceptions" | "approvals" | "audit" | "intake" | "users";
 const tabs: { id: Tab; label: string; mark: string; permission?: string }[] = [
@@ -527,9 +528,10 @@ export default function OpsConsolePage() {
                     </dl> : <p className="muted">No matching purchase order was found for this tenant.</p>}
                   </div>
                   <div className="detail-card detail-span-2"><h4>Why this invoice was flagged</h4>
-                    {exceptionDetail.policy_results.length === 0 ? <p className="muted">No policy reasons were recorded.</p> : <div className="policy-list">{exceptionDetail.policy_results.map(r => <div className="policy-item" key={r.code}><div className="policy-item-head"><span className="reason-chip">{r.code.replaceAll("_", " ")}</span><span className="policy-triggered">Triggered</span></div><p>{r.explanation}</p></div>)}</div>}
+                    {exceptionDetail.policy_results.length === 0 ? <p className="muted">No policy reasons were recorded.</p> : <div className="policy-list">{exceptionDetail.policy_results.map(r => <div className="policy-item" key={r.code}><div className="policy-item-head"><span className="reason-chip">{r.code.replaceAll("_", " ")}</span><span className="policy-triggered">Triggered</span></div><p>{r.explanation}</p>{r.requirement && <p className="policy-requirement">{r.requirement}</p>}</div>)}</div>}
                     <p className="muted" style={{marginTop:"10px"}}>Auto-approve cap: {exceptionDetail.auto_approve_cap} {exceptionDetail.invoice.currency}. Amount drift tolerance: {exceptionDetail.amount_drift_tolerance_pct}%.</p>
                   </div>
+                  <InvestigationSections detail={exceptionDetail} />
                   <div className="detail-card"><h4>Sanitized notes</h4>
                     {exceptionDetail.notes_available ? (exceptionDetail.sanitized_notes ? <pre className="notes-block">{exceptionDetail.sanitized_notes}</pre> : <p className="muted">No notes were provided.</p>) : <p className="muted">Sanitized notes are unavailable for this record (checkpoint not found for this invoice/thread).</p>}
                   </div>
@@ -591,7 +593,7 @@ export default function OpsConsolePage() {
                   : !exceptionDetail ? <p className="muted">No investigation detail available for this invoice.</p>
                   : <div className="detail-grid" style={{marginTop:0}}>
                       <div className="detail-card"><h4>Policy results</h4>
-                        {exceptionDetail.policy_results.length === 0 ? <p className="muted">No policy reasons recorded.</p> : <div className="policy-list">{exceptionDetail.policy_results.map(r => <div className="policy-item" key={r.code}><div className="policy-item-head"><span className="reason-chip">{r.code.replaceAll("_"," ")}</span><span className="policy-triggered">Triggered</span></div><p>{r.explanation}</p></div>)}</div>}
+                        {exceptionDetail.policy_results.length === 0 ? <p className="muted">No policy reasons recorded.</p> : <div className="policy-list">{exceptionDetail.policy_results.map(r => <div className="policy-item" key={r.code}><div className="policy-item-head"><span className="reason-chip">{r.code.replaceAll("_"," ")}</span><span className="policy-triggered">Triggered</span></div><p>{r.explanation}</p>{r.requirement && <p className="policy-requirement">{r.requirement}</p>}</div>)}</div>}
                       </div>
                       <div className="detail-card"><h4>Evidence / notes</h4>
                         {exceptionDetail.evidence.length === 0 ? <p className="muted">No audit evidence recorded.</p> : <div className="evidence-list">{exceptionDetail.evidence.slice(0,4).map(ev => <div className="event-row" key={ev.id}><b>{ev.action}</b><span>{ev.actor} ? {new Date(ev.created_at).toLocaleString()}</span><p>{ev.detail}</p></div>)}</div>}
@@ -628,6 +630,85 @@ export default function OpsConsolePage() {
       </main>
     </div>
   </div>;
+}
+
+function InvestigationSections({ detail }: { detail: ExceptionDetail }) {
+  const view = buildInvestigationView(detail);
+  return <>
+    <div className="detail-card detail-span-2">
+      <div className="ai-section-head">
+        <div>
+          <h4>AI investigation summary</h4>
+          <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span> Advisory only</p>
+        </div>
+        <span className={`status ${view.statusTone}`}>{view.statusLabel}</span>
+      </div>
+      {view.deterministicRequirements.length > 0 && <div className="authority-box">
+        <span className="origin-tag origin-deterministic">Deterministic system finding · authoritative</span>
+        {view.deterministicRequirements.map(req => <p className="authority-requirement" key={req}>{req}</p>)}
+      </div>}
+      {view.aiAvailable ? <p className="ai-summary-text">{view.aiSummary}</p> : <p className="muted">{view.statusMessage}</p>}
+      <p className="advisory-box muted">{view.advisoryNote}</p>
+      {view.deterministicSummary && <>
+        <p className="origin-note" style={{marginTop:"12px"}}><span className="origin-tag origin-deterministic">Deterministic system findings</span></p>
+        <pre className="notes-block" style={{marginTop:"6px"}}>{view.deterministicSummary}</pre>
+      </>}
+    </div>
+
+    <div className="detail-card">
+      <h4>Evidence and source references</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-selected tenant-scoped references</span></p>
+      {view.evidence.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No evidence references cited." : "Not available for this investigation status."}</p>
+        : <div className="evidence-list">{view.evidence.map((ev, idx) => <div className="event-row" key={`${ev.source_type}-${ev.source_id}-${idx}`}><b>{ev.source_type} · {ev.source_id}</b>{ev.detail && <p>{ev.detail}</p>}</div>)}</div>}
+    </div>
+
+    <div className="detail-card">
+      <h4>Applicable policy citations</h4>
+      <p className="origin-note"><span className="origin-tag origin-policy">Retrieved policy evidence</span></p>
+      {view.citations.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No policy citations returned." : "Not available for this investigation status."}</p>
+        : <div className="evidence-list">{view.citations.map((c, idx) => <div className="event-row" key={`${c.citation}-${idx}`}><b>{c.citation}</b>{c.section && <span>{c.section}</span>}{c.excerpt && <p>{c.excerpt}</p>}</div>)}</div>}
+    </div>
+
+    <div className="detail-card detail-span-2">
+      <h4>Facts versus assumptions</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
+      <div className="ai-two-col">
+        <div><b className="ai-subhead">Verified facts</b>{view.facts.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No facts stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.facts.map((x, i) => <li key={i}>{x}</li>)}</ul>}</div>
+        <div><b className="ai-subhead">Assumptions</b>{view.assumptions.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No assumptions stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.assumptions.map((x, i) => <li key={i}>{x}</li>)}</ul>}</div>
+      </div>
+    </div>
+
+    <div className="detail-card">
+      <h4>Risk assessment</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
+      <p className="ai-summary-text">{view.riskAssessment || (view.aiAvailable ? "No risk assessment stated." : "Not available for this investigation status.")}</p>
+    </div>
+
+    <div className="detail-card">
+      <h4>Recommended next action</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
+      <p className="ai-summary-text">{view.recommendedNextAction || (view.aiAvailable ? "No recommendation stated." : "Not available for this investigation status.")}</p>
+      <p className="advisory-box muted">{view.advisoryNote}</p>
+    </div>
+
+    <div className="detail-card">
+      <h4>Missing evidence</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
+      {view.missingEvidence.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No missing evidence stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.missingEvidence.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+    </div>
+
+    <div className="detail-card detail-span-2">
+      <h4>Human review status</h4>
+      <p className="origin-note"><span className="origin-tag origin-human">Human approval decision</span></p>
+      <div className="human-review-status"><span className={`status ${view.humanReview.tone}`}>{view.humanReview.label}</span></div>
+      <dl className="detail-list">
+        <div><dt>Deterministic requirement</dt><dd>{view.humanReview.required ? "Human review required" : "No human review required"}</dd></div>
+        <div><dt>Approval task status</dt><dd>{view.humanReview.taskStatus ? statusLabel(view.humanReview.taskStatus) : "None"}</dd></div>
+        <div><dt>Invoice status</dt><dd>{statusLabel(detail.invoice.status)}</dd></div>
+      </dl>
+      <p className="muted" style={{marginTop:"10px"}}>Human approval decisions come only from the approval workflow. AI output cannot approve, reject, or close a task.</p>
+    </div>
+  </>;
 }
 
 function Metric({ label, value, hint, mark }: { label: string; value: number; hint: string; mark: string }) {
