@@ -2,11 +2,13 @@
 import logging
 from typing import Literal
 
+from openai import OpenAIError
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.policy.engine import compute_bank_fingerprint, evaluate_invoice_policy
-from app.policy.rag import PolicyRAGError, search_policy
+from app.policy.rag import search_policy
 from app.shared.checkpoint import checkpointer_is_async, get_checkpointer
 from app.shared.config import redact_text, settings
 from app.shared.models import (
@@ -18,6 +20,7 @@ from app.shared.models import (
     Vendor,
     new_id,
 )
+
 logger = logging.getLogger(__name__)
 
 from app.workflow.graph import (
@@ -107,7 +110,7 @@ async def run_invoice_guardrails(
             policy_evidence = await search_policy(
                 session, tenant_id=tenant_id, query=query, limit=4
             )
-        except Exception:
+        except OpenAIError:
             # Provider/network failures must never bypass or block deterministic guardrails.
             logger.warning("Policy retrieval unavailable; continuing with deterministic guardrails.")
             policy_evidence = []
