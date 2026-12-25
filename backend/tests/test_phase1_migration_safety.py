@@ -50,6 +50,8 @@ EXPECTED_TABLES = {
     "outbox_messages",
     "audit_events",
     "trace_spans",
+    "policy_documents",
+    "policy_chunks",
 }
 
 LEGACY_SCHEMA_SQL = """
