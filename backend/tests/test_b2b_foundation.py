@@ -677,6 +677,7 @@ async def test_concurrent_postgres_bill_number_allocation() -> None:
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
             await conn.run_sync(Base.metadata.create_all)
         factory = async_sessionmaker(
             bind=engine, class_=AsyncSession, expire_on_commit=False
