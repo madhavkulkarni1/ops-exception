@@ -7,7 +7,8 @@ from io import BytesIO
 
 from fastembed import TextEmbedding
 from pypdf import PdfReader
-from sqlalchemy import select
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.shared.config import settings
@@ -121,7 +122,8 @@ async def search_policy(
     vector = (await _embed([query]))[0]
     bounded_limit = max(1, min(limit, 10))
     if session.bind is not None and session.bind.dialect.name == "postgresql":
-        distance = PolicyChunk.embedding.cosine_distance(vector)
+        embedding = type_coerce(PolicyChunk.embedding, Vector(settings.policy_embedding_dimensions))
+        distance = embedding.cosine_distance(vector)
         ranked = (await session.execute(
             select(PolicyChunk, distance.label("distance"))
             .where(PolicyChunk.tenant_id == tenant_id)
