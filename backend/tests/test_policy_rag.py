@@ -1,6 +1,9 @@
 from datetime import datetime, timezone
 
 import pytest
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import select, type_coerce
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.policy import rag
@@ -71,3 +74,11 @@ async def test_policy_search_is_tenant_scoped(monkeypatch: pytest.MonkeyPatch) -
         assert results[0]["citation"].startswith("AP Policy v1.0")
 
     await engine.dispose()
+
+
+def test_postgres_policy_embedding_distance_expression_uses_pgvector_operator() -> None:
+    embedding = type_coerce(PolicyChunk.embedding, Vector(384))
+    distance = embedding.cosine_distance([0.0] * 384)
+    statement = select(distance).compile(dialect=postgresql.dialect())
+    assert "<=>" in str(statement)
+    assert "policy_chunks.embedding" in str(statement)
