@@ -64,6 +64,8 @@ EXPECTED_TABLES = {
     "outbox_messages",
     "audit_events",
     "trace_spans",
+    "policy_documents",
+    "policy_chunks",
 }
 
 EXPECTED_INDEXES = {
@@ -126,6 +128,10 @@ EXPECTED_INDEXES = {
     "ix_audit_tenant_entity",
     "ix_trace_spans_tenant_id",
     "ix_trace_tenant_correlation",
+    "ix_policy_documents_tenant_id",
+    "ix_policy_doc_tenant_status",
+    "ix_policy_chunks_tenant_id",
+    "ix_policy_chunk_tenant_document",
 }
 
 EXPECTED_UNIQUE_COLUMNS = {
@@ -151,6 +157,8 @@ EXPECTED_UNIQUE_COLUMNS = {
     ("idempotency_keys", ("tenant_id", "scope", "key_value")),
     ("tenant_memberships", ("user_id", "tenant_id")),
     ("refresh_tokens", ("token_hash",)),
+    ("policy_documents", ("tenant_id", "sha256")),
+    ("policy_chunks", ("document_id", "chunk_index")),
 }
 
 EXPECTED_UNIQUE_CONSTRAINTS = {
@@ -176,6 +184,8 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
     "uq_idempotency_tenant_scope_key",
     "uq_membership_user_tenant",
     "uq_refresh_token_hash",
+    "uq_policy_doc_tenant_sha256",
+    "uq_policy_chunk_document_index",
 }
 
 POSTGRES_TEST_URL = os.getenv("TEST_POSTGRES_DATABASE_URL")
