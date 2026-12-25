@@ -38,10 +38,8 @@ class Settings(BaseSettings):
     amount_drift_tolerance_pct: Decimal = Decimal("5.00")
     bank_fingerprint_salt: str = "ops_exception_dev_salt"
     graph_recursion_limit: int = 12
-    openai_api_key: SecretStr | None = None
-    openai_embedding_model: str = "text-embedding-3-small"
-    openai_chat_model: str = "gpt-4.1-mini"
-    policy_embedding_dimensions: int = 1536
+    policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
+    policy_embedding_dimensions: int = 384
 
     # B2B procurement, document storage, three-way matching and monitoring.
     document_storage_dir: Path = (BACKEND_DIR / "documents").resolve()
@@ -70,7 +68,7 @@ class Settings(BaseSettings):
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: SecretStr | None = None
 
-    @field_validator("bootstrap_admin_email", "bootstrap_admin_password", "checkpoint_database_url", "openai_api_key", mode="before")
+    @field_validator("bootstrap_admin_email", "bootstrap_admin_password", "checkpoint_database_url", mode="before")
     @classmethod
     def _empty_string_to_none(cls, value):
         if isinstance(value, str) and not value.strip():
