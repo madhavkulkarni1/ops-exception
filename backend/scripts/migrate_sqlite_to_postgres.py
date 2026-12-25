@@ -49,6 +49,8 @@ from app.shared.database import (
 # Parent tables come before child tables because of foreign keys.
 MIGRATION_TABLES = [
     "users",
+    "policy_documents",
+    "policy_chunks",
     "tenant_memberships",
     "products",
     "distributors",
