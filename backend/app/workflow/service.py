@@ -3,7 +3,6 @@ import logging
 from typing import Literal
 
 from openai import OpenAIError
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
