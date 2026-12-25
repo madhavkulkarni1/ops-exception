@@ -20,9 +20,14 @@ PERMISSIONS: dict[str, frozenset[str]] = {
             "users:manage",
             "b2b:view",
             "b2b:manage",
+            "policies:view",
             "invoices:correct",
             "exceptions:resolve",
             "monitoring:view",
+            "policies:view",
+            "policies:view",
+            "policies:manage",
+            "policies:view",
         }
     ),
     Role.ANALYST.value: frozenset(
