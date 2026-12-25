@@ -132,7 +132,6 @@ EXPECTED_INDEXES = {
     "ix_policy_doc_tenant_status",
     "ix_policy_chunks_tenant_id",
     "ix_policy_chunk_tenant_document",
-    "ix_policy_chunks_embedding_hnsw",
 }
 
 EXPECTED_UNIQUE_COLUMNS = {
@@ -436,6 +435,7 @@ async def test_alembic_upgrade_and_schema_on_clean_postgres() -> None:
             )
             indexes = {row[0] for row in index_rows}
             assert EXPECTED_INDEXES <= indexes
+            assert "ix_policy_chunks_embedding_hnsw" in indexes
 
             constraint_rows = await conn.execute(
                 text(
