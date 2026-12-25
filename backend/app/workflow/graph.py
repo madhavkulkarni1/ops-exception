@@ -30,7 +30,7 @@ def _investigation_summary(state: InvoiceWorkflowState) -> str:
     evidence = state.get("policy_evidence", [])
     evidence_part = " Retrieved policy evidence: " + " | ".join(
         f"[{item['citation']}] {item['content'][:500]}" for item in evidence
-    ) if evidence else " No matching policy evidence was retrieved."
+    ) if evidence else " No policy evidence was attached to this investigation."
 
     return (
         f"Invoice {state['invoice_number']} ({state['amount_str']} {state['currency']}) "
