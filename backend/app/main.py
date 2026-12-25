@@ -10,6 +10,7 @@ from app.auth.router import admin_router, auth_router
 from app.b2b.router import router as b2b_router
 from app.b2b.seeds import seed_b2b_reference_data
 from app.ingestion.router import router as ingestion_router
+from app.policy.router import router as policy_router
 from app.shared.checkpoint import (
     close_checkpointer,
     initialize_checkpointer,
@@ -58,6 +59,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(ingestion_router)
+    app.include_router(policy_router)
     app.include_router(workflow_router)
     app.include_router(b2b_router)
 
