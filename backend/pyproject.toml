@@ -23,7 +23,7 @@ dependencies = [
     "pyjwt>=2.9.0",
     "pypdf>=5.0.0",
     "pgvector>=0.3.6",
-    "openai>=1.55.0",
+    "fastembed>=0.7.3",
     "python-multipart>=0.0.18",
 ]
 
