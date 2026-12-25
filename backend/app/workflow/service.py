@@ -98,20 +98,38 @@ async def run_invoice_guardrails(
 
     policy_evidence: list[dict] = []
     if policy_res.reason_codes:
+        topics = []
+        if "amount_drift" in policy_res.reason_codes:
+            topics.append("purchase order amount variance thresholds and required approval authority")
+        if "duplicate_payload" in policy_res.reason_codes:
+            topics.append("duplicate invoice controls")
+        if "bank_change" in policy_res.reason_codes:
+            topics.append("vendor bank account change verification")
+        if not topics:
+            topics.append("invoice exception handling and approval authority")
         query = (
-            f"Invoice exception policy for reasons: {', '.join(policy_res.reason_codes)}. "
-            f"Vendor: {invoice.vendor_name}; amount: {invoice.amount} {invoice.currency}; "
-            f"purchase order: {invoice.po_number or 'missing'}."
+            "Accounts payable policy for " + "; ".join(topics) +
+            f". Triggered reason codes: {', '.join(policy_res.reason_codes)}."
         )
         try:
             policy_evidence = await search_policy(
                 session, tenant_id=tenant_id, query=query, limit=4
             )
         except PolicyRAGError as exc:
-            # Local model failures must never bypass or block deterministic guardrails.
+            # Local model or vector-search failures must never bypass or block
+            # deterministic guardrails, but they must be logged with actionable
+            # detail instead of being hidden. A failed PostgreSQL statement leaves
+            # the transaction aborted, so roll back before writing guardrail state.
+            await session.rollback()
+            # Rollback expires ORM instances; refresh the invoice so the
+            # deterministic guardrail can still read its fields asynchronously.
+            await session.refresh(invoice)
             logger.warning(
-                "Policy retrieval unavailable (%s); continuing with deterministic guardrails.",
-                type(exc).__name__,
+                "Policy retrieval unavailable for tenant %s, reasons %s: %s; "
+                "continuing with deterministic guardrails.",
+                redact_text(tenant_id),
+                ",".join(policy_res.reason_codes),
+                redact_text(str(exc)),
             )
             policy_evidence = []
 
