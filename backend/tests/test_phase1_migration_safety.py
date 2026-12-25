@@ -404,6 +404,13 @@ def test_migration_script_snapshot_handles_legacy_schema(tmp_path: Path) -> None
     assert "Legacy columns filled with defaults in invoices" in report
 
 
+def test_migration_script_converts_policy_embeddings_from_sqlite_json() -> None:
+    script = _load_migration_script()
+    embedding_column = Base.metadata.tables["policy_chunks"].c.embedding
+
+    assert script._convert_value(embedding_column, "[0.1, 0.2, 0.3]") == [0.1, 0.2, 0.3]
+
+
 def test_migration_script_rejects_missing_required_column_without_default(
     tmp_path: Path,
 ) -> None:
