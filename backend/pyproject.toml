@@ -22,6 +22,9 @@ dependencies = [
     "argon2-cffi>=23.1.0",
     "pyjwt>=2.9.0",
     "pypdf>=5.0.0",
+    "pgvector>=0.3.6",
+    "fastembed>=0.7.3",
+    "python-multipart>=0.0.18",
 ]
 
 [tool.setuptools.packages.find]

@@ -38,11 +38,22 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection) -> None:
+    dialect_name = connection.dialect.name
+
+    def include_object(object_, name, type_, reflected, compare_to):
+        # The HNSW index is created only by the PostgreSQL migration. SQLite
+        # cannot reflect or create this access method, so exclude it from
+        # SQLite autogenerate comparisons.
+        if type_ == "index" and name == "ix_policy_chunks_embedding_hnsw":
+            return dialect_name == "postgresql"
+        return True
+
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
-        render_as_batch=connection.dialect.name == "sqlite",
+        include_object=include_object,
+        render_as_batch=dialect_name == "sqlite",
     )
 
     with context.begin_transaction():

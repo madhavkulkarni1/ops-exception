@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -30,7 +31,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Integer, Numeric, insert, inspect, text
+from sqlalchemy import JSON, Boolean, DateTime, Integer, Numeric, insert, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -49,6 +50,8 @@ from app.shared.database import (
 # Parent tables come before child tables because of foreign keys.
 MIGRATION_TABLES = [
     "users",
+    "policy_documents",
+    "policy_chunks",
     "tenant_memberships",
     "products",
     "distributors",
@@ -152,6 +155,8 @@ def _convert_value(column, value):
         return Decimal(str(value))
     if isinstance(column.type, Integer):
         return int(value)
+    if isinstance(column.type, JSON) and isinstance(value, str):
+        return json.loads(value)
     return value
 
 

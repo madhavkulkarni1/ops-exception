@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     amount_drift_tolerance_pct: Decimal = Decimal("5.00")
     bank_fingerprint_salt: str = "ops_exception_dev_salt"
     graph_recursion_limit: int = 12
+    policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
+    policy_embedding_dimensions: int = 384
 
     # B2B procurement, document storage, three-way matching and monitoring.
     document_storage_dir: Path = (BACKEND_DIR / "documents").resolve()

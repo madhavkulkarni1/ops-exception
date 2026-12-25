@@ -1,10 +1,12 @@
 
+import logging
 from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.policy.engine import compute_bank_fingerprint, evaluate_invoice_policy
+from app.policy.rag import PolicyRAGError, search_policy
 from app.shared.checkpoint import checkpointer_is_async, get_checkpointer
 from app.shared.config import redact_text, settings
 from app.shared.models import (
@@ -22,6 +24,8 @@ from app.workflow.graph import (
     build_invoice_workflow,
     resume_invoice_workflow,
 )
+
+logger = logging.getLogger(__name__)
 
 
 async def run_invoice_guardrails(
@@ -92,6 +96,43 @@ async def run_invoice_guardrails(
     use_async = checkpointer_is_async(cp)
     graph = build_invoice_workflow(checkpointer=cp, async_mode=use_async)
 
+    policy_evidence: list[dict] = []
+    if policy_res.reason_codes:
+        topics = []
+        if "amount_drift" in policy_res.reason_codes:
+            topics.append("purchase order amount variance thresholds and required approval authority")
+        if "duplicate_payload" in policy_res.reason_codes:
+            topics.append("duplicate invoice controls")
+        if "bank_change" in policy_res.reason_codes:
+            topics.append("vendor bank account change verification")
+        if not topics:
+            topics.append("invoice exception handling and approval authority")
+        query = (
+            "Accounts payable policy for " + "; ".join(topics) +
+            f". Triggered reason codes: {', '.join(policy_res.reason_codes)}."
+        )
+        try:
+            policy_evidence = await search_policy(
+                session, tenant_id=tenant_id, query=query, limit=4
+            )
+        except PolicyRAGError as exc:
+            # Local model or vector-search failures must never bypass or block
+            # deterministic guardrails, but they must be logged with actionable
+            # detail instead of being hidden. A failed PostgreSQL statement leaves
+            # the transaction aborted, so roll back before writing guardrail state.
+            await session.rollback()
+            # Rollback expires ORM instances; refresh the invoice so the
+            # deterministic guardrail can still read its fields asynchronously.
+            await session.refresh(invoice)
+            logger.warning(
+                "Policy retrieval unavailable for tenant %s, reasons %s: %s; "
+                "continuing with deterministic guardrails.",
+                redact_text(tenant_id),
+                ",".join(policy_res.reason_codes),
+                redact_text(str(exc)),
+            )
+            policy_evidence = []
+
     initial_state: InvoiceWorkflowState = {
         "invoice_id": invoice.id,
         "invoice_number": invoice.invoice_number,
@@ -104,6 +145,7 @@ async def run_invoice_guardrails(
         "sanitized_notes": policy_res.sanitized_notes,
         "injection_detected": policy_res.injection_detected,
         "investigation_summary": "",
+        "policy_evidence": policy_evidence,
         "hitl_decision": None,
         "reviewer_note": None,
         "final_status": invoice.status,
