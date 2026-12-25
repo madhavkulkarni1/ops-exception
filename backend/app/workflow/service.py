@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.policy.engine import compute_bank_fingerprint, evaluate_invoice_policy
-from app.policy.rag import search_policy
+from app.policy.rag import PolicyRAGError, search_policy
 from app.shared.checkpoint import checkpointer_is_async, get_checkpointer
 from app.shared.config import redact_text, settings
 from app.shared.models import (
@@ -107,9 +107,12 @@ async def run_invoice_guardrails(
             policy_evidence = await search_policy(
                 session, tenant_id=tenant_id, query=query, limit=4
             )
-        except Exception as exc:
+        except PolicyRAGError as exc:
             # Local model failures must never bypass or block deterministic guardrails.
-            logger.warning("Policy retrieval unavailable (%s); continuing with deterministic guardrails.", type(exc).__name__)
+            logger.warning(
+                "Policy retrieval unavailable (%s); continuing with deterministic guardrails.",
+                type(exc).__name__,
+            )
             policy_evidence = []
 
     initial_state: InvoiceWorkflowState = {
