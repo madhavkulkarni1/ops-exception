@@ -1,4 +1,5 @@
 
+import logging
 from typing import Literal
 
 from sqlalchemy import select
@@ -17,6 +18,8 @@ from app.shared.models import (
     Vendor,
     new_id,
 )
+logger = logging.getLogger(__name__)
+
 from app.workflow.graph import (
     InvoiceWorkflowState,
     aresume_invoice_workflow,
@@ -104,8 +107,9 @@ async def run_invoice_guardrails(
             policy_evidence = await search_policy(
                 session, tenant_id=tenant_id, query=query, limit=4
             )
-        except PolicyRAGError:
-            # Existing deterministic guardrails remain authoritative if RAG is unavailable.
+        except Exception:
+            # Provider/network failures must never bypass or block deterministic guardrails.
+            logger.warning("Policy retrieval unavailable; continuing with deterministic guardrails.")
             policy_evidence = []
 
     initial_state: InvoiceWorkflowState = {
