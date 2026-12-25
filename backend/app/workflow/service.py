@@ -2,7 +2,6 @@
 import logging
 from typing import Literal
 
-from openai import OpenAIError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,7 +97,7 @@ async def run_invoice_guardrails(
     graph = build_invoice_workflow(checkpointer=cp, async_mode=use_async)
 
     policy_evidence: list[dict] = []
-    if settings.openai_api_key and policy_res.reason_codes:
+    if policy_res.reason_codes:
         query = (
             f"Invoice exception policy for reasons: {', '.join(policy_res.reason_codes)}. "
             f"Vendor: {invoice.vendor_name}; amount: {invoice.amount} {invoice.currency}; "
@@ -108,9 +107,9 @@ async def run_invoice_guardrails(
             policy_evidence = await search_policy(
                 session, tenant_id=tenant_id, query=query, limit=4
             )
-        except OpenAIError:
-            # Provider/network failures must never bypass or block deterministic guardrails.
-            logger.warning("Policy retrieval unavailable; continuing with deterministic guardrails.")
+        except Exception as exc:
+            # Local model failures must never bypass or block deterministic guardrails.
+            logger.warning("Policy retrieval unavailable (%s); continuing with deterministic guardrails.", type(exc).__name__)
             policy_evidence = []
 
     initial_state: InvoiceWorkflowState = {
