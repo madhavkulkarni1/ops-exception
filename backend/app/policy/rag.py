@@ -35,7 +35,7 @@ def _extract_text(filename: str, content: bytes) -> str:
 
 
 def _chunk_text(text: str, max_chars: int = 1800, overlap: int = 200) -> list[tuple[str | None, str]]:
-    sections = re.split(r"(?m)(?=^\s*(?:\d+(?:\.\d+)*[.)]?\s+|(?:section|article)\s+\d+))", text, flags=re.I)
+    sections = re.split(r"(?m)(?=^\s*(?:\d+(?:\.\d+)*[.)]?\s+|(?:section|article)\s+\d+))", text, flags=re.IGNORECASE)
     chunks: list[tuple[str | None, str]] = []
     for section in sections:
         section = section.strip()
