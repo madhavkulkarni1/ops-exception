@@ -132,6 +132,7 @@ EXPECTED_INDEXES = {
     "ix_policy_doc_tenant_status",
     "ix_policy_chunks_tenant_id",
     "ix_policy_chunk_tenant_document",
+    "ix_policy_chunks_embedding_hnsw",
 }
 
 EXPECTED_UNIQUE_COLUMNS = {
