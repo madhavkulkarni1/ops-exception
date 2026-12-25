@@ -18,12 +18,23 @@ from app.shared.models import (
     Vendor,
     new_id,
 )
+from app.workflow.exceptions import (
+    collect_invoice_evidence,
+    sanitize_investigation_text,
+)
 from app.workflow.graph import (
     InvoiceWorkflowState,
     aresume_invoice_workflow,
     build_invoice_workflow,
     resume_invoice_workflow,
 )
+from app.workflow.investigation import (
+    InvestigationModel,
+    InvestigationModelError,
+    get_configured_investigation_model,
+)
+
+_UNSET = object()
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +50,7 @@ async def run_invoice_guardrails(
     routing_code: str | None = None,
     raw_notes: str | None = None,
     checkpointer=None,
+    investigation_model: InvestigationModel | None | object = _UNSET,
 ) -> dict:
     invoice = await session.get(Invoice, invoice_id)
     if invoice is None or invoice.tenant_id != tenant_id:
@@ -94,7 +106,37 @@ async def run_invoice_guardrails(
 
     cp = checkpointer if checkpointer is not None else get_checkpointer()
     use_async = checkpointer_is_async(cp)
-    graph = build_invoice_workflow(checkpointer=cp, async_mode=use_async)
+
+    model: InvestigationModel | None
+    if investigation_model is _UNSET:
+        try:
+            model = get_configured_investigation_model()
+        except InvestigationModelError as exc:
+            logger.warning("Investigation model configuration invalid: %s", redact_text(str(exc)))
+            model = None
+    else:
+        model = investigation_model  # type: ignore[assignment]
+
+    # Only gather tenant-scoped PO/vendor/exception evidence when a model is
+    # enabled, so deterministic-only runs keep their existing behavior.
+    ai_evidence: dict | None = None
+    if model is not None:
+        try:
+            ai_evidence = await collect_invoice_evidence(
+                session, tenant_id=tenant_id, invoice_id=invoice.id
+            )
+        except Exception as exc:  # noqa: BLE001 - evidence failures must not block guardrails
+            logger.warning(
+                "Investigation evidence collection failed for tenant %s: %s; "
+                "continuing with deterministic investigation.",
+                redact_text(tenant_id),
+                redact_text(str(exc)),
+            )
+            model = None
+
+    graph = build_invoice_workflow(
+        checkpointer=cp, async_mode=use_async, investigation_model=model
+    )
 
     policy_evidence: list[dict] = []
     if policy_res.reason_codes:
@@ -146,6 +188,7 @@ async def run_invoice_guardrails(
         "injection_detected": policy_res.injection_detected,
         "investigation_summary": "",
         "policy_evidence": policy_evidence,
+        "ai_evidence": ai_evidence,
         "hitl_decision": None,
         "reviewer_note": None,
         "final_status": invoice.status,
@@ -161,6 +204,27 @@ async def run_invoice_guardrails(
         result_state = await graph.ainvoke(initial_state, config=config)
     else:
         result_state = graph.invoke(initial_state, config=config)
+
+    investigation_status = result_state.get("investigation_status", "disabled")
+    ai_investigation = result_state.get("ai_investigation") or {}
+    investigation_error = result_state.get("investigation_error")
+    citation_count = len(ai_investigation.get("policy_citations", []))
+    citations = ", ".join(
+        str(item.get("citation", "")) for item in ai_investigation.get("policy_citations", [])
+    )
+    investigation_detail = (
+        f"status={investigation_status}; "
+        f"human_review_required={policy_res.requires_hitl}; "
+        f"citations={citation_count} [{citations}]; "
+        f"error={redact_text(investigation_error) or 'none'}"
+    )
+    if ai_investigation:
+        investigation_detail += (
+            f"; summary={ai_investigation.get('exception_summary', '')}; "
+            f"risk={ai_investigation.get('risk_assessment', '')}; "
+            f"next_action={ai_investigation.get('recommended_next_action', '')}"
+        )
+    investigation_detail = sanitize_investigation_text(investigation_detail, max_chars=2000)
 
     approval_task_id: str | None = None
 
@@ -192,6 +256,27 @@ async def run_invoice_guardrails(
                 f"reasons={policy_res.reason_codes} "
                 f"injection={policy_res.injection_detected}"
             ),
+        )
+    )
+
+    session.add(
+        TraceSpan(
+            tenant_id=tenant_id,
+            correlation_id=correlation_id,
+            span_name="workflow.ai_investigation",
+            status=investigation_status,
+            summary_redacted=redact_text(investigation_detail),
+        )
+    )
+
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id,
+            actor=actor,
+            entity_type="invoice",
+            entity_id=invoice.id,
+            action="ai_investigation_recorded",
+            detail_redacted=redact_text(investigation_detail),
         )
     )
 

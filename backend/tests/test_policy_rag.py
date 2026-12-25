@@ -79,6 +79,20 @@ def test_chunking_full_markdown_policy_preserves_sections() -> None:
     assert any("Above 5%–10%" in body and "Procurement Manager" in body for _, body in chunks)
 
 
+def test_policy_extraction_normalizes_crlf_and_standalone_cr() -> None:
+    lines = [
+        "## 1. PO Variance",
+        "A variance above 5 percent requires Procurement Manager approval " + ("x" * 120),
+        "",
+        "## 2. Duplicate Invoices",
+        "Duplicate invoices must be flagged for duplicate review " + ("y" * 120),
+    ]
+    lf_text = "\n".join(lines)
+    assert rag._extract_text("policy.txt", "\r\n".join(lines).encode()) == lf_text
+    assert rag._extract_text("policy.txt", "\r".join(lines).encode()) == lf_text
+    assert len(rag._chunk_text(rag._extract_text("policy.txt", "\r\n".join(lines).encode()))) == 2
+
+
 def test_policy_extraction_rejects_binary_text() -> None:
     with pytest.raises(rag.PolicyRAGError):
         rag._extract_text("policy.txt", b"\xff\xfe\xfa")

@@ -1,3 +1,4 @@
+import type { AIInvestigation, InvestigationStatus, PolicyResultItem } from "@/lib/investigation";
 import type {
   VendorDocument,
   VendorFilterValues,
@@ -356,12 +357,15 @@ export interface ExceptionDetail {
   purchase_order: { po_number: string; authorized_amount: string; currency: string; status: string; vendor_name: string | null } | null;
   amount_difference: string | null;
   amount_drift_pct: string | null;
-  policy_results: { code: string; explanation: string; triggered: boolean }[];
+  policy_results: PolicyResultItem[];
   evidence: { id: string; action: string; actor: string; detail: string; created_at: string }[];
   sanitized_notes: string;
   notes_available: boolean;
   auto_approve_cap: string;
   amount_drift_tolerance_pct: string;
+  investigation_status: InvestigationStatus;
+  ai_investigation: AIInvestigation | null;
+  investigation_summary: string;
 }
 
 export async function fetchExceptionQueue(params: ExceptionQueueParams = {}): Promise<ExceptionQueueResponse> {

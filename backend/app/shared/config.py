@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
     policy_embedding_dimensions: int = 384
 
+    # Optional local advisory investigation model (e.g. Ollama OpenAI-compatible
+    # endpoint). No provider is configured by default, so the deterministic
+    # investigation behavior is retained without external API credits.
+    investigation_model_provider: str | None = None
+    investigation_model_base_url: str | None = None
+    investigation_model_name: str | None = None
+    investigation_timeout_seconds: float = 10.0
+
     # B2B procurement, document storage, three-way matching and monitoring.
     document_storage_dir: Path = (BACKEND_DIR / "documents").resolve()
     bill_number_sequence_start: int = 1001
@@ -68,7 +76,15 @@ class Settings(BaseSettings):
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: SecretStr | None = None
 
-    @field_validator("bootstrap_admin_email", "bootstrap_admin_password", "checkpoint_database_url", mode="before")
+    @field_validator(
+        "bootstrap_admin_email",
+        "bootstrap_admin_password",
+        "checkpoint_database_url",
+        "investigation_model_provider",
+        "investigation_model_base_url",
+        "investigation_model_name",
+        mode="before",
+    )
     @classmethod
     def _empty_string_to_none(cls, value):
         if isinstance(value, str) and not value.strip():
