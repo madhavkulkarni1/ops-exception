@@ -17,6 +17,7 @@ class InvoiceWorkflowState(TypedDict):
     sanitized_notes: str
     injection_detected: bool
     investigation_summary: str
+    policy_evidence: list[dict]
     hitl_decision: str | None
     reviewer_note: str | None
     final_status: str
@@ -26,10 +27,14 @@ def _investigation_summary(state: InvoiceWorkflowState) -> str:
     reasons = ", ".join(state["reason_codes"]) if state["reason_codes"] else "none"
     note_part = f" Notes: {state['sanitized_notes']}." if state["sanitized_notes"] else ""
     inj_part = " Prompt-injection attempt stripped." if state["injection_detected"] else ""
+    evidence = state.get("policy_evidence", [])
+    evidence_part = " Retrieved policy evidence: " + " | ".join(
+        f"[{item['citation']}] {item['content'][:500]}" for item in evidence
+    ) if evidence else " No matching policy evidence was retrieved."
 
     return (
         f"Invoice {state['invoice_number']} ({state['amount_str']} {state['currency']}) "
-        f"for {state['vendor_name']} | policy_reasons=[{reasons}].{note_part}{inj_part}"
+        f"for {state['vendor_name']} | policy_reasons=[{reasons}].{note_part}{inj_part}{evidence_part}"
     ).strip()
 
 
