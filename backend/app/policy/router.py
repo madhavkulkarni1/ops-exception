@@ -1,0 +1,68 @@
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.dependencies import Identity, require_permission
+from app.policy.rag import PolicyRAGError, ingest_policy, search_policy
+from app.shared.database import get_db_session
+from app.shared.errors import DomainError
+from app.shared.models import PolicyDocument
+
+router = APIRouter(prefix="/v1/policies", tags=["policy-rag"])
+
+
+@router.post("/documents", status_code=status.HTTP_201_CREATED)
+async def upload_policy_document(
+    file: UploadFile = File(...),
+    title: str = Form(..., min_length=2, max_length=255),
+    version: str = Form(default="1.0", min_length=1, max_length=32),
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("policies:manage")),
+) -> dict:
+    try:
+        content = await file.read()
+        document = await ingest_policy(
+            session, tenant_id=identity.tenant_id, actor=identity.email,
+            filename=file.filename or "policy.txt", title=title,
+            version=version, content=content,
+        )
+    except PolicyRAGError as exc:
+        raise DomainError(title="Policy ingestion failed", detail=str(exc), status_code=400) from exc
+    finally:
+        await file.close()
+    return {
+        "id": document.id, "title": document.title, "version": document.version,
+        "filename": document.original_filename, "status": document.status,
+        "created_at": document.created_at.isoformat(),
+    }
+
+
+@router.get("/documents")
+async def list_policy_documents(
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("policies:view")),
+) -> list[dict]:
+    docs = (await session.scalars(select(PolicyDocument).where(
+        PolicyDocument.tenant_id == identity.tenant_id
+    ).order_by(PolicyDocument.created_at.desc()))).all()
+    return [{
+        "id": doc.id, "title": doc.title, "version": doc.version,
+        "filename": doc.original_filename, "status": doc.status,
+        "created_at": doc.created_at.isoformat(),
+    } for doc in docs]
+
+
+@router.get("/search")
+async def search_policy_documents(
+    q: str = Query(min_length=2, max_length=1000),
+    limit: int = Query(default=5, ge=1, le=10),
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("policies:view")),
+) -> dict:
+    try:
+        results = await search_policy(
+            session, tenant_id=identity.tenant_id, query=q, limit=limit
+        )
+    except PolicyRAGError as exc:
+        raise DomainError(title="Policy search failed", detail=str(exc), status_code=400) from exc
+    return {"query": q, "results": results}
