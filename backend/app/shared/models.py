@@ -674,6 +674,12 @@ class PolicyChunk(Base):
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_policy_chunk_document_index"),
         Index("ix_policy_chunk_tenant_document", "tenant_id", "document_id"),
+        Index(
+            "ix_policy_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("pch"))
