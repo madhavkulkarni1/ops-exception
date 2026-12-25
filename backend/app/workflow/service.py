@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.policy.engine import compute_bank_fingerprint, evaluate_invoice_policy
+from app.policy.rag import PolicyRAGError, search_policy
 from app.shared.checkpoint import checkpointer_is_async, get_checkpointer
 from app.shared.config import redact_text, settings
 from app.shared.models import (
@@ -92,6 +93,21 @@ async def run_invoice_guardrails(
     use_async = checkpointer_is_async(cp)
     graph = build_invoice_workflow(checkpointer=cp, async_mode=use_async)
 
+    policy_evidence: list[dict] = []
+    if settings.openai_api_key and policy_res.reason_codes:
+        query = (
+            f"Invoice exception policy for reasons: {', '.join(policy_res.reason_codes)}. "
+            f"Vendor: {invoice.vendor_name}; amount: {invoice.amount} {invoice.currency}; "
+            f"purchase order: {invoice.po_number or 'missing'}."
+        )
+        try:
+            policy_evidence = await search_policy(
+                session, tenant_id=tenant_id, query=query, limit=4
+            )
+        except PolicyRAGError:
+            # Existing deterministic guardrails remain authoritative if RAG is unavailable.
+            policy_evidence = []
+
     initial_state: InvoiceWorkflowState = {
         "invoice_id": invoice.id,
         "invoice_number": invoice.invoice_number,
@@ -104,6 +120,7 @@ async def run_invoice_guardrails(
         "sanitized_notes": policy_res.sanitized_notes,
         "injection_detected": policy_res.injection_detected,
         "investigation_summary": "",
+        "policy_evidence": policy_evidence,
         "hitl_decision": None,
         "reviewer_note": None,
         "final_status": invoice.status,
