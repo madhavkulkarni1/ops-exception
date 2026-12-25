@@ -113,20 +113,31 @@ async def search_policy(
     if not query:
         raise PolicyRAGError("A non-empty policy query is required.")
     vector = (await _embed([query]))[0]
-    rows = (await session.scalars(select(PolicyChunk).where(
-        PolicyChunk.tenant_id == tenant_id
-    ))).all()
-    scored = []
-    norm_query = math.sqrt(sum(x*x for x in vector)) or 1.0
-    for row in rows:
-        if len(row.embedding) != len(vector):
-            continue
-        norm_row = math.sqrt(sum(x*x for x in row.embedding)) or 1.0
-        score = sum(a*b for a, b in zip(vector, row.embedding, strict=True)) / (norm_query * norm_row)
-        scored.append((score, row))
-    scored.sort(key=lambda item: item[0], reverse=True)
+    bounded_limit = max(1, min(limit, 10))
+    if session.bind is not None and session.bind.dialect.name == "postgresql":
+        distance = PolicyChunk.embedding.cosine_distance(vector)
+        ranked = (await session.execute(
+            select(PolicyChunk, distance.label("distance"))
+            .where(PolicyChunk.tenant_id == tenant_id)
+            .order_by(distance)
+            .limit(bounded_limit)
+        )).all()
+        scored = [(1.0 - float(distance), row) for row, distance in ranked]
+    else:
+        rows = (await session.scalars(select(PolicyChunk).where(
+            PolicyChunk.tenant_id == tenant_id
+        ))).all()
+        scored = []
+        norm_query = math.sqrt(sum(x*x for x in vector)) or 1.0
+        for row in rows:
+            if len(row.embedding) != len(vector):
+                continue
+            norm_row = math.sqrt(sum(x*x for x in row.embedding)) or 1.0
+            score = sum(a*b for a, b in zip(vector, row.embedding, strict=True)) / (norm_query * norm_row)
+            scored.append((score, row))
+        scored.sort(key=lambda item: item[0], reverse=True)
     results = []
-    for score, row in scored[:max(1, min(limit, 10))]:
+    for score, row in scored[:bounded_limit]:
         doc = await session.get(PolicyDocument, row.document_id)
         if doc is None or doc.tenant_id != tenant_id:
             continue
