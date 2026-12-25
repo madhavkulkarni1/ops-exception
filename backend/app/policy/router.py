@@ -4,10 +4,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import Identity, require_permission
 from app.policy.rag import PolicyRAGError, ingest_policy, search_policy
+from app.shared.config import redact_text, settings
 from app.shared.database import get_db_session
 from app.shared.errors import DomainError
 from app.shared.models import AuditEvent, PolicyDocument
-from app.shared.config import redact_text, settings
 
 router = APIRouter(prefix="/v1/policies", tags=["policy-rag"])
 
