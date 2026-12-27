@@ -7,18 +7,26 @@ from app.auth.dependencies import Identity, require_permission
 from app.shared.database import get_db_session
 from app.shared.errors import DomainError
 from app.shared.models import new_id
-from app.workflow.exceptions import get_exception_detail, list_exceptions
+from app.workflow.exceptions import (
+    get_exception_detail,
+    get_investigation_history,
+    list_exceptions,
+)
 from app.workflow.schemas import (
     ApprovalResolveRequest,
     ApprovalResolveResponse,
     ApprovalTaskItem,
     ExceptionDetailResponse,
     ExceptionQueueResponse,
+    InvestigationHistoryResponse,
+    InvestigationRunRequest,
+    InvestigationRunResponse,
     WorkflowRunRequest,
     WorkflowRunResponse,
 )
 from app.workflow.service import (
     get_approval_tasks,
+    rerun_exception_investigation,
     resolve_hitl_approval,
     run_invoice_guardrails,
 )
@@ -68,6 +76,48 @@ async def exception_detail(
     if result is None:
         raise DomainError(title="Not Found", detail="Exception not found.", status_code=404)
     return ExceptionDetailResponse(**result)
+
+
+@router.get(
+    "/v1/exceptions/{invoice_id}/investigations",
+    response_model=InvestigationHistoryResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def exception_investigation_history(
+    invoice_id: str,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("invoices:view")),
+) -> InvestigationHistoryResponse:
+    result = await get_investigation_history(
+        session, tenant_id=identity.tenant_id, invoice_id=invoice_id
+    )
+    if result is None:
+        raise DomainError(title="Not Found", detail="Exception not found.", status_code=404)
+    return InvestigationHistoryResponse(**result)
+
+
+@router.post(
+    "/v1/exceptions/{invoice_id}/investigations",
+    response_model=InvestigationRunResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def rerun_exception_investigation_endpoint(
+    invoice_id: str,
+    payload: InvestigationRunRequest | None = None,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("invoices:evaluate")),
+) -> InvestigationRunResponse:
+    try:
+        snapshot = await rerun_exception_investigation(
+            session,
+            tenant_id=identity.tenant_id,
+            actor=identity.email,
+            invoice_id=invoice_id,
+            correlation_id=(payload.correlation_id if payload else None) or new_id("corr"),
+        )
+        return InvestigationRunResponse(investigation=snapshot)
+    except ValueError as exc:
+        raise DomainError(title="Not Found", detail=str(exc), status_code=404) from exc
 
 
 @router.post("/v1/workflow/invoices/evaluate", response_model=WorkflowRunResponse, status_code=status.HTTP_200_OK)

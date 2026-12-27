@@ -1,23 +1,33 @@
+import json
 import logging
-import re
 from decimal import Decimal
 from typing import Literal
 
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.policy.engine import sanitize_untrusted_text
 from app.shared.checkpoint import checkpointer_is_async, get_checkpointer
 from app.shared.config import redact_text, settings
 from app.shared.models import (
     ApprovalTask,
     AuditEvent,
     ExceptionRecord,
+    GoodsReceipt,
     Invoice,
+    InvoiceLine,
+    MatchingLine,
+    MatchingResult,
     PurchaseOrder,
+    PurchaseOrderLine,
     Vendor,
 )
+from app.workflow.agent_investigation import (
+    policy_requirement_for_reason,
+    sanitize_investigation_text,
+)
 from app.workflow.graph import build_invoice_workflow
+from app.workflow.schemas import InvestigationSnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -36,19 +46,6 @@ _MEDIUM_REASONS = {"amount_drift", "po_not_open", "currency_mismatch"}
 
 _VALID_INVESTIGATION_STATUSES = {"ok", "disabled", "pending", "fallback_deterministic", "failed"}
 _AI_SUMMARY_MARKER = "\n\nAI advisory investigation ("
-_BANK_DETAIL_PATTERN = re.compile(
-    r"(?i)\b(?:acct|account|iban|routing|sort)\s*(?:number|no\.?)?\s*[-_#:]?\s*"
-    r"(?=[A-Za-z0-9-]*\d)[A-Za-z0-9-]{6,}"
-)
-
-
-def sanitize_investigation_text(value: object, *, max_chars: int = 1500) -> str:
-    """Redact secrets, bank-like tokens, paths, and injected instructions from API text."""
-    cleaned, _ = sanitize_untrusted_text(str(value or ""))
-    cleaned = _BANK_DETAIL_PATTERN.sub("[REDACTED_BANK]", cleaned)
-    return redact_text(cleaned)[:max_chars]
-
-
 _sanitize_investigation_text = sanitize_investigation_text
 
 
@@ -59,17 +56,103 @@ def _deterministic_summary(values: dict) -> str:
 
 
 def _policy_requirement(reason: str, drift_pct: Decimal | None) -> str:
-    """Deterministic policy §5.1 authority requirement derived from the computed drift."""
-    if reason != "amount_drift" or drift_pct is None:
+    """Deterministic policy requirement derived from the computed rule inputs."""
+    if reason == "amount_drift":
+        return policy_requirement_for_reason(reason, drift_pct)
+    if reason not in _REASON_TEXT:
         return ""
-    if drift_pct > Decimal("10.00"):
-        return (
-            "Policy §5.1: Above 10% variance — "
-            "Finance Manager approval and procurement justification required."
+    return policy_requirement_for_reason(
+        reason, drift_pct, cap=settings.auto_approve_cap
+    )
+
+
+_INVESTIGATION_SNAPSHOT_ACTION = "agent_investigation_completed"
+_REVIEW_ACTIONS = {"hitl_approve", "hitl_reject", "hitl_request_info"}
+
+
+def _parse_snapshot(detail_redacted: str) -> dict | None:
+    try:
+        parsed = json.loads(detail_redacted)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        return InvestigationSnapshot.model_validate(parsed).model_dump(mode="json")
+    except ValidationError:
+        return None
+
+
+async def _latest_investigation_snapshot(
+    session: AsyncSession, *, tenant_id: str, invoice_id: str
+) -> dict | None:
+    row = await session.scalar(
+        select(AuditEvent)
+        .where(
+            AuditEvent.tenant_id == tenant_id,
+            AuditEvent.entity_type == "invoice",
+            AuditEvent.entity_id == invoice_id,
+            AuditEvent.action == _INVESTIGATION_SNAPSHOT_ACTION,
         )
-    if drift_pct > Decimal("5.00"):
-        return "Policy §5.1: Above 5%–10% variance — Procurement Manager approval required."
-    return "Policy §5.1: Variance exceeds the 5% tolerance and requires human review."
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        .limit(1)
+    )
+    return _parse_snapshot(row.detail_redacted) if row else None
+
+
+async def get_investigation_history(
+    session: AsyncSession, *, tenant_id: str, invoice_id: str
+) -> dict | None:
+    """Return append-only investigation snapshots and human review events."""
+    invoice = await session.scalar(
+        select(Invoice.id).where(Invoice.id == invoice_id, Invoice.tenant_id == tenant_id)
+    )
+    if invoice is None:
+        return None
+    rows = (
+        await session.scalars(
+            select(AuditEvent)
+            .where(
+                AuditEvent.tenant_id == tenant_id,
+                AuditEvent.entity_type == "invoice",
+                AuditEvent.entity_id == invoice_id,
+                AuditEvent.action == _INVESTIGATION_SNAPSHOT_ACTION,
+            )
+            .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+            .limit(50)
+        )
+    ).all()
+    items = []
+    for row in rows:
+        snapshot = _parse_snapshot(row.detail_redacted)
+        if snapshot is not None:
+            items.append(snapshot)
+    review_rows = (
+        await session.scalars(
+            select(AuditEvent)
+            .where(
+                AuditEvent.tenant_id == tenant_id,
+                AuditEvent.entity_type == "invoice",
+                AuditEvent.entity_id == invoice_id,
+                AuditEvent.action.in_(sorted(_REVIEW_ACTIONS)),
+            )
+            .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+            .limit(50)
+        )
+    ).all()
+    return {
+        "invoice_id": invoice_id,
+        "items": items,
+        "review_events": [
+            {
+                "action": row.action,
+                "actor": row.actor,
+                "detail": sanitize_investigation_text(row.detail_redacted, max_chars=1000),
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in review_rows
+        ],
+    }
 
 
 def _sanitize_ai_investigation(raw: object, *, state: dict, task: ApprovalTask | None) -> dict:
@@ -93,11 +176,15 @@ def _sanitize_ai_investigation(raw: object, *, state: dict, task: ApprovalTask |
     for item in raw.get("evidence", [])[:12]:
         if not isinstance(item, dict):
             raise TypeError("Malformed evidence reference.")
+        origin = item.get("origin")
+        if origin not in {"deterministic_rule", "model_advisory"}:
+            origin = "model_advisory"
         evidence.append(
             {
                 "source_type": _sanitize_investigation_text(item.get("source_type"), max_chars=40),
                 "source_id": _sanitize_investigation_text(item.get("source_id"), max_chars=64),
                 "detail": _sanitize_investigation_text(item.get("detail"), max_chars=400),
+                "origin": origin,
             }
         )
 
@@ -105,11 +192,29 @@ def _sanitize_ai_investigation(raw: object, *, state: dict, task: ApprovalTask |
     for item in raw.get("policy_citations", [])[:12]:
         if not isinstance(item, dict):
             raise TypeError("Malformed policy citation.")
+        pages = []
+        if isinstance(item.get("page_numbers"), list):
+            pages = [
+                page
+                for page in item.get("page_numbers")[:20]
+                if isinstance(page, int) and not isinstance(page, bool) and page > 0
+            ]
+        page_start = item.get("page_start")
+        page_end = item.get("page_end")
+        if not isinstance(page_start, int) or isinstance(page_start, bool) or page_start < 1:
+            page_start = pages[0] if pages else None
+        if not isinstance(page_end, int) or isinstance(page_end, bool) or page_end < 1:
+            page_end = pages[-1] if pages else None
         citations.append(
             {
                 "citation": _sanitize_investigation_text(item.get("citation"), max_chars=200),
                 "section": _sanitize_investigation_text(item.get("section"), max_chars=200),
                 "excerpt": _sanitize_investigation_text(item.get("excerpt"), max_chars=400),
+                "document_id": _sanitize_investigation_text(item.get("document_id"), max_chars=64),
+                "chunk_id": _sanitize_investigation_text(item.get("chunk_id"), max_chars=64),
+                "page_start": page_start,
+                "page_end": page_end,
+                "page_numbers": pages,
             }
         )
 
@@ -329,6 +434,7 @@ async def get_exception_detail(
                 AuditEvent.tenant_id == tenant_id,
                 AuditEvent.entity_type == "invoice",
                 AuditEvent.entity_id == invoice.id,
+                AuditEvent.action != _INVESTIGATION_SNAPSHOT_ACTION,
             )
             .order_by(AuditEvent.created_at.desc())
             .limit(50)
@@ -364,6 +470,31 @@ async def get_exception_detail(
                 redact_text(tenant_id),
                 redact_text(invoice.id),
             )
+
+    latest_snapshot = await _latest_investigation_snapshot(
+        session, tenant_id=tenant_id, invoice_id=invoice.id
+    )
+    legacy_investigation = _api_investigation(checkpoint_values, task=task)
+    if latest_snapshot is not None:
+        policy_retrieval_status = latest_snapshot.get("policy_retrieval_status") or "pending"
+        policy_retrieval_error = latest_snapshot.get("policy_retrieval_error")
+    elif checkpoint_values:
+        policy_retrieval_status = str(checkpoint_values.get("policy_retrieval_status") or "pending")
+        policy_retrieval_error = checkpoint_values.get("policy_retrieval_error")
+    else:
+        policy_retrieval_status = "not_applicable" if not reasons else "pending"
+        policy_retrieval_error = None
+    valid_policy_statuses = {
+        "pending",
+        "not_applicable",
+        "sufficient",
+        "insufficient_evidence",
+        "unavailable",
+    }
+    if policy_retrieval_status not in valid_policy_statuses:
+        policy_retrieval_status = "pending"
+    if policy_retrieval_error:
+        policy_retrieval_error = sanitize_investigation_text(policy_retrieval_error, max_chars=300)
 
     return {
         "invoice": {
@@ -422,7 +553,10 @@ async def get_exception_detail(
         "notes_available": notes_available,
         "auto_approve_cap": str(settings.auto_approve_cap),
         "amount_drift_tolerance_pct": str(settings.amount_drift_tolerance_pct),
-        **_api_investigation(checkpoint_values, task=task),
+        **legacy_investigation,
+        "policy_retrieval_status": policy_retrieval_status,
+        "policy_retrieval_error": policy_retrieval_error,
+        "investigation": latest_snapshot,
     }
 
 
@@ -432,10 +566,10 @@ async def collect_invoice_evidence(
     tenant_id: str,
     invoice_id: str,
 ) -> dict:
-    """Collect tenant-scoped PO, vendor, exception, and audit evidence via existing services.
+    """Collect tenant-scoped business and audit evidence for investigation.
 
-    Every query is scoped to tenant_id; returned items form the only allowlist of
-    evidence references that an advisory investigation model may cite.
+    Every query is scoped to tenant_id. The returned item list is the allowlist
+    of evidence references that an advisory model may cite.
     """
     detail = await get_exception_detail(session, tenant_id=tenant_id, invoice_id=invoice_id)
     if detail is None:
@@ -448,7 +582,7 @@ async def collect_invoice_evidence(
             {
                 "source_type": source_type,
                 "source_id": source_id,
-                "detail": redact_text(text)[:600],
+                "detail": sanitize_investigation_text(text, max_chars=600),
             }
         )
 
@@ -512,6 +646,133 @@ async def collect_invoice_evidence(
             f"status={vendor_row.status} risk_score={vendor_row.risk_score}",
         )
 
+    invoice_lines = (
+        await session.scalars(
+            select(InvoiceLine)
+            .where(
+                InvoiceLine.tenant_id == tenant_id,
+                InvoiceLine.invoice_id == invoice_id,
+            )
+            .order_by(InvoiceLine.line_number)
+            .limit(50)
+        )
+    ).all()
+    invoice_line_items = []
+    for row in invoice_lines:
+        invoice_line_items.append(
+            {
+                "id": row.id,
+                "line_number": row.line_number,
+                "sku": row.sku,
+                "quantity": str(row.quantity),
+                "unit_price": str(row.unit_price),
+                "line_total": str(row.line_total),
+            }
+        )
+        add(
+            "invoice_line",
+            row.id,
+            f"Line {row.line_number} SKU {row.sku} qty={row.quantity} "
+            f"unit_price={row.unit_price} line_total={row.line_total}",
+        )
+
+    po_line_items: list[dict] = []
+    goods_receipts: list[dict] = []
+    if po_row is not None:
+        po_lines = (
+            await session.scalars(
+                select(PurchaseOrderLine)
+                .where(
+                    PurchaseOrderLine.tenant_id == tenant_id,
+                    PurchaseOrderLine.po_id == po_row.id,
+                )
+                .order_by(PurchaseOrderLine.sku)
+                .limit(50)
+            )
+        ).all()
+        for row in po_lines:
+            po_line_items.append(
+                {
+                    "id": row.id,
+                    "sku": row.sku,
+                    "ordered_qty": str(row.ordered_qty),
+                    "accepted_qty": str(row.accepted_qty),
+                    "unit_price": str(row.unit_price),
+                    "line_total": str(row.line_total),
+                }
+            )
+            add(
+                "purchase_order_line",
+                row.id,
+                f"PO line SKU {row.sku} ordered={row.ordered_qty} accepted={row.accepted_qty} "
+                f"unit_price={row.unit_price}",
+            )
+        receipt_rows = (
+            await session.scalars(
+                select(GoodsReceipt)
+                .where(
+                    GoodsReceipt.tenant_id == tenant_id,
+                    GoodsReceipt.po_id == po_row.id,
+                )
+                .order_by(GoodsReceipt.created_at.desc())
+                .limit(20)
+            )
+        ).all()
+        for row in receipt_rows:
+            goods_receipts.append(
+                {
+                    "id": row.id,
+                    "grn_number": row.grn_number,
+                    "status": row.status,
+                    "created_at": row.created_at.isoformat(),
+                }
+            )
+            add(
+                "goods_receipt",
+                row.id,
+                f"GRN {row.grn_number} status={row.status}",
+            )
+
+    matching_row = await session.scalar(
+        select(MatchingResult).where(
+            MatchingResult.tenant_id == tenant_id,
+            MatchingResult.invoice_id == invoice_id,
+        )
+    )
+    matching = None
+    if matching_row is not None:
+        matching_lines = (
+            await session.scalars(
+                select(MatchingLine)
+                .where(
+                    MatchingLine.tenant_id == tenant_id,
+                    MatchingLine.matching_result_id == matching_row.id,
+                )
+                .limit(50)
+            )
+        ).all()
+        matching = {
+            "id": matching_row.id,
+            "status": matching_row.status,
+            "reason_codes": [code for code in matching_row.reason_codes.split(",") if code],
+            "summary_redacted": matching_row.summary_redacted,
+            "lines": [
+                {
+                    "sku": row.sku,
+                    "status": row.status,
+                    "reason_codes": [code for code in row.reason_codes.split(",") if code],
+                    "unit_price_variance": str(row.unit_price_variance),
+                    "tax_variance": str(row.tax_variance),
+                }
+                for row in matching_lines
+            ],
+        }
+        add(
+            "matching_result",
+            matching_row.id,
+            f"Matching status={matching_row.status} reasons={matching_row.reason_codes}",
+        )
+
     exception_rows = (
         await session.scalars(
             select(ExceptionRecord)
@@ -523,21 +784,49 @@ async def collect_invoice_evidence(
             .limit(10)
         )
     ).all()
+    exception_records = []
     for row in exception_rows:
+        exception_records.append(
+            {
+                "id": row.id,
+                "exception_type": row.exception_type,
+                "severity": row.severity,
+                "status": row.status,
+                "summary_redacted": row.summary_redacted,
+            }
+        )
         add(
             "exception_record",
             row.id,
-            f"{row.exception_type} severity={row.severity} summary={row.summary_redacted}",
+            f"{row.exception_type} severity={row.severity} status={row.status} "
+            f"summary={row.summary_redacted}",
         )
 
+    review_events = []
+    for event in detail["evidence"]:
+        if event["action"] in _REVIEW_ACTIONS:
+            review_events.append(event)
     for event in detail["evidence"][:10]:
         add("audit_event", event["id"], f"{event['action']} by {event['actor']}: {event['detail']}")
+    for event in review_events[:10]:
+        add(
+            "approval_event",
+            event["id"],
+            f"{event['action']} by {event['actor']} at {event['created_at']}: {event['detail']}",
+        )
 
     return {
         "evidence_items": items,
+        "invoice": inv,
         "purchase_order": po,
         "vendor": vendor,
         "amount_difference": detail["amount_difference"],
         "amount_drift_pct": detail["amount_drift_pct"],
         "policy_results": detail["policy_results"],
+        "invoice_lines": invoice_line_items,
+        "purchase_order_lines": po_line_items,
+        "goods_receipts": goods_receipts,
+        "matching": matching,
+        "exception_records": exception_records,
+        "review_events": review_events,
     }

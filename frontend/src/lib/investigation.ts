@@ -9,12 +9,95 @@ export interface AIEvidenceReference {
   source_type: string;
   source_id: string;
   detail: string;
+  origin?: "deterministic_rule" | "model_advisory";
 }
 
 export interface AIPolicyCitation {
   citation: string;
   section: string;
   excerpt: string;
+  document_id?: string;
+  chunk_id?: string;
+  page_start?: number | null;
+  page_end?: number | null;
+  page_numbers?: number[];
+}
+
+export interface InvestigationStageItem {
+  stage: string;
+  label: string;
+  status: string;
+  summary: string;
+  completed_at: string | null;
+}
+
+export interface StructuredFinding {
+  classification: "confirmed" | "inferred" | "unknown";
+  text: string;
+  rule_code: string | null;
+  evidence: AIEvidenceReference[];
+}
+
+export interface ComplianceFinding {
+  rule_code: string;
+  classification: "confirmed" | "inferred" | "unknown";
+  outcome: "potential_violation" | "exception" | "compliant" | "insufficient_evidence";
+  requirement: string;
+  fact: string;
+  rationale: string;
+  policy_basis_status: "cited" | "insufficient_evidence" | "not_applicable";
+  policy_citations: AIPolicyCitation[];
+}
+
+export interface DeterministicRiskAssessment {
+  severity: "low" | "medium" | "high";
+  rationale: string;
+  rule_codes: string[];
+  financial_impact: string | null;
+  process_implications: string[];
+  origin: "deterministic_rule";
+}
+
+export interface RecommendedAction {
+  action: string;
+  rationale: string;
+  responsible_role: string;
+  required_information: string[];
+  confidence: "low" | "medium" | "high";
+  evidence: AIEvidenceReference[];
+  origin: "deterministic_rule";
+}
+
+export interface EvidenceGap {
+  text: string;
+  classification: "missing" | "conflicting";
+  related_rule: string | null;
+}
+
+export interface InvestigationSnapshot {
+  run_id: string;
+  mode: "evaluation" | "rerun";
+  version: number;
+  actor: string;
+  started_at: string;
+  completed_at: string;
+  correlation_id: string;
+  investigation_status: InvestigationStatus;
+  policy_retrieval_status: string;
+  policy_retrieval_error: string | null;
+  evidence_status: "sufficient" | "insufficient_evidence" | "unavailable";
+  stages: InvestigationStageItem[];
+  findings: StructuredFinding[];
+  compliance_findings: ComplianceFinding[];
+  risk_assessment: DeterministicRiskAssessment | null;
+  recommendations: RecommendedAction[];
+  evidence_gaps: EvidenceGap[];
+  human_review_required: boolean;
+  approval_task_id: string | null;
+  approval_task_status: string | null;
+  invoice_status?: string | null;
+  ai_investigation: AIInvestigation | null;
+  investigation_summary: string;
 }
 
 export interface AIInvestigation {
@@ -50,6 +133,9 @@ export interface ExceptionDetailLike {
   investigation_status?: InvestigationStatus;
   ai_investigation?: AIInvestigation | null;
   investigation_summary?: string;
+  policy_retrieval_status?: string;
+  policy_retrieval_error?: string | null;
+  investigation?: InvestigationSnapshot | null;
 }
 
 export const ADVISORY_NOTE =
@@ -217,6 +303,16 @@ export interface InvestigationView {
   missingEvidence: string[];
   humanReview: HumanReviewView;
   advisoryNote: string;
+  run: InvestigationSnapshot | null;
+  policyRetrievalStatus: string;
+  policyRetrievalError: string;
+  evidenceStatus: "sufficient" | "insufficient_evidence" | "unavailable" | "unknown";
+  stages: InvestigationStageItem[];
+  findings: StructuredFinding[];
+  complianceFindings: ComplianceFinding[];
+  structuredRisk: DeterministicRiskAssessment | null;
+  recommendations: RecommendedAction[];
+  evidenceGaps: EvidenceGap[];
 }
 
 export function buildInvestigationView(detail: ExceptionDetailLike): InvestigationView {
@@ -228,6 +324,8 @@ export function buildInvestigationView(detail: ExceptionDetailLike): Investigati
     ? rawStatus
     : "failed";
   const ai = status === "ok" && detail.ai_investigation ? detail.ai_investigation : null;
+  const run = detail.investigation ?? null;
+  const citations = run?.ai_investigation?.policy_citations ?? ai?.policy_citations ?? [];
 
   return {
     status,
@@ -240,7 +338,7 @@ export function buildInvestigationView(detail: ExceptionDetailLike): Investigati
     deterministicFindings: detail.policy_results,
     aiSummary: ai?.exception_summary ?? "",
     evidence: ai?.evidence ?? [],
-    citations: ai?.policy_citations ?? [],
+    citations,
     facts: ai?.facts ?? [],
     assumptions: ai?.assumptions ?? [],
     riskAssessment: ai?.risk_assessment ?? "",
@@ -248,5 +346,15 @@ export function buildInvestigationView(detail: ExceptionDetailLike): Investigati
     missingEvidence: ai?.missing_evidence ?? [],
     humanReview: humanReviewStatus(detail),
     advisoryNote: ADVISORY_NOTE,
+    run,
+    policyRetrievalStatus: run?.policy_retrieval_status ?? detail.policy_retrieval_status ?? "pending",
+    policyRetrievalError: run?.policy_retrieval_error ?? detail.policy_retrieval_error ?? "",
+    evidenceStatus: run?.evidence_status ?? "unknown",
+    stages: run?.stages ?? [],
+    findings: run?.findings ?? [],
+    complianceFindings: run?.compliance_findings ?? [],
+    structuredRisk: run?.risk_assessment ?? null,
+    recommendations: run?.recommendations ?? [],
+    evidenceGaps: run?.evidence_gaps ?? [],
   };
 }

@@ -7,6 +7,15 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from app.shared.config import redact_text
+from app.workflow.agent_investigation import (
+    run_compliance_stage,
+    run_context_stage,
+    run_evidence_stage,
+    run_human_review_stage,
+    run_policy_stage,
+    run_recommendation_stage,
+    run_risk_stage,
+)
 from app.workflow.investigation import (
     InvestigationModel,
     InvestigationModelError,
@@ -27,6 +36,22 @@ class _OptionalWorkflowState(TypedDict, total=False):
     investigation_error: str | None
     policy_retrieval_status: str
     policy_retrieval_error: str | None
+    investigation_stages: list[dict[str, Any]]
+    investigation_run_id: str
+    investigation_started_at: str
+    investigation_mode: str
+    correlation_id: str
+    auto_approve_cap: str
+    amount_drift_tolerance_pct: str
+    context_retrieval_status: str
+    evidence_items: list[dict[str, Any]]
+    findings: list[dict[str, Any]]
+    evidence_gaps: list[dict[str, Any]]
+    evidence_status: str
+    compliance_findings: list[dict[str, Any]]
+    risk_assessment: dict[str, Any] | None
+    recommendations: list[dict[str, Any]]
+    human_review_required: bool
 
 
 class InvoiceWorkflowState(_OptionalWorkflowState):
@@ -114,6 +139,64 @@ def _fallback(state: InvoiceWorkflowState, reason: str) -> dict:
     }
 
 
+# Fixed deterministic stages. These nodes only transform checkpointed state;
+# they never call external tools or change approval decisions.
+def _context_retrieval_node(state: InvoiceWorkflowState) -> dict:
+    return run_context_stage(state)
+
+
+def _policy_retrieval_node(state: InvoiceWorkflowState) -> dict:
+    return run_policy_stage(state)
+
+
+def _evidence_analysis_node(state: InvoiceWorkflowState) -> dict:
+    return run_evidence_stage(state)
+
+
+def _compliance_assessment_node(state: InvoiceWorkflowState) -> dict:
+    return run_compliance_stage(state)
+
+
+def _risk_assessment_node(state: InvoiceWorkflowState) -> dict:
+    return run_risk_stage(state)
+
+
+def _recommendation_generation_node(state: InvoiceWorkflowState) -> dict:
+    return run_recommendation_stage(state)
+
+
+def _human_review_node(state: InvoiceWorkflowState) -> dict:
+    return run_human_review_stage(state)
+
+
+async def _acontext_retrieval_node(state: InvoiceWorkflowState) -> dict:
+    return run_context_stage(state)
+
+
+async def _apolicy_retrieval_node(state: InvoiceWorkflowState) -> dict:
+    return run_policy_stage(state)
+
+
+async def _aevidence_analysis_node(state: InvoiceWorkflowState) -> dict:
+    return run_evidence_stage(state)
+
+
+async def _acompliance_assessment_node(state: InvoiceWorkflowState) -> dict:
+    return run_compliance_stage(state)
+
+
+async def _arisk_assessment_node(state: InvoiceWorkflowState) -> dict:
+    return run_risk_stage(state)
+
+
+async def _arecommendation_generation_node(state: InvoiceWorkflowState) -> dict:
+    return run_recommendation_stage(state)
+
+
+async def _ahuman_review_node(state: InvoiceWorkflowState) -> dict:
+    return run_human_review_stage(state)
+
+
 # Sync nodes support local SQLite development and tests.
 def _investigate_node_factory(model: InvestigationModel | None):
     def _investigate_node(state: InvoiceWorkflowState) -> dict:
@@ -199,6 +282,7 @@ def build_invoice_workflow(
     *,
     async_mode: bool = False,
     investigation_model: InvestigationModel | None | object = _UNSET,
+    include_hitl_interrupt: bool = True,
 ):
     if checkpointer is None:
         raise ValueError("A persistent checkpointer must be provided.")
@@ -212,18 +296,44 @@ def build_invoice_workflow(
     builder = StateGraph(InvoiceWorkflowState)
 
     if async_mode:
+        builder.add_node("context_retrieval", _acontext_retrieval_node)
+        builder.add_node("policy_retrieval", _apolicy_retrieval_node)
+        builder.add_node("evidence_analysis", _aevidence_analysis_node)
+        builder.add_node("compliance_assessment", _acompliance_assessment_node)
+        builder.add_node("risk_assessment", _arisk_assessment_node)
+        builder.add_node("recommendation_generation", _arecommendation_generation_node)
         builder.add_node("investigate", _ainvestigate_node_factory(investigation_model))
-        builder.add_node("hitl_gate", _ahitl_gate_node)
-        builder.add_node("finalize", _afinalize_node)
+        builder.add_node("human_review", _ahuman_review_node)
+        if include_hitl_interrupt:
+            builder.add_node("hitl_gate", _ahitl_gate_node)
+            builder.add_node("finalize", _afinalize_node)
     else:
+        builder.add_node("context_retrieval", _context_retrieval_node)
+        builder.add_node("policy_retrieval", _policy_retrieval_node)
+        builder.add_node("evidence_analysis", _evidence_analysis_node)
+        builder.add_node("compliance_assessment", _compliance_assessment_node)
+        builder.add_node("risk_assessment", _risk_assessment_node)
+        builder.add_node("recommendation_generation", _recommendation_generation_node)
         builder.add_node("investigate", _investigate_node_factory(investigation_model))
-        builder.add_node("hitl_gate", _hitl_gate_node)
-        builder.add_node("finalize", _finalize_node)
+        builder.add_node("human_review", _human_review_node)
+        if include_hitl_interrupt:
+            builder.add_node("hitl_gate", _hitl_gate_node)
+            builder.add_node("finalize", _finalize_node)
 
-    builder.add_edge(START, "investigate")
-    builder.add_conditional_edges("investigate", _route_after_investigation)
-    builder.add_edge("hitl_gate", "finalize")
-    builder.add_edge("finalize", END)
+    builder.add_edge(START, "context_retrieval")
+    builder.add_edge("context_retrieval", "policy_retrieval")
+    builder.add_edge("policy_retrieval", "evidence_analysis")
+    builder.add_edge("evidence_analysis", "compliance_assessment")
+    builder.add_edge("compliance_assessment", "risk_assessment")
+    builder.add_edge("risk_assessment", "recommendation_generation")
+    builder.add_edge("recommendation_generation", "investigate")
+    builder.add_edge("investigate", "human_review")
+    if include_hitl_interrupt:
+        builder.add_conditional_edges("human_review", _route_after_investigation)
+        builder.add_edge("hitl_gate", "finalize")
+        builder.add_edge("finalize", END)
+    else:
+        builder.add_edge("human_review", END)
 
     return builder.compile(checkpointer=checkpointer)
 

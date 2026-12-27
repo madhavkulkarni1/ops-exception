@@ -5,10 +5,11 @@ import {
   AdminUser, ApiError, ApprovalTaskItem, AuditEventItem, CurrentUser, ExceptionDetail,
   ExceptionQueueItem, InvoiceItemItem, Role, TraceSpanItem, createUser, fetchApprovalTasks,
   fetchCurrentUser, fetchExceptionDetail, fetchExceptionQueue, fetchInvoiceAudit, fetchInvoices,
-  fetchTraceSpans, fetchUsers, ingestAndEvaluateInvoice, login, logout, resolveApprovalTask, updateUserRole,
+  fetchTraceSpans, fetchUsers, ingestAndEvaluateInvoice, login, logout, rerunExceptionInvestigation,
+  resolveApprovalTask, updateUserRole,
 } from "@/lib/api/api";
 import VendorManagement from "@/components/VendorManagement";
-import { buildInvestigationView, statusLabel } from "@/lib/investigation";
+import { buildInvestigationView, statusLabel, type AIPolicyCitation } from "@/lib/investigation";
 
 type Tab = "overview" | "invoices" | "vendors" | "exceptions" | "approvals" | "audit" | "intake" | "users";
 const tabs: { id: Tab; label: string; mark: string; permission?: string }[] = [
@@ -116,6 +117,7 @@ export default function OpsConsolePage() {
   const [exceptionDetail, setExceptionDetail] = useState<ExceptionDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [investigationBusy, setInvestigationBusy] = useState(false);
 
   const handleUnauthorized = useCallback(() => {
     setUser((current) => {
@@ -277,6 +279,7 @@ export default function OpsConsolePage() {
   const visibleTabs = useMemo(() => tabs.filter(t => !user || tabAllowed(t.id, user.permissions)), [user]);
   const canResolve = !!user?.permissions.includes("approvals:resolve");
   const canIngest = !!user?.permissions.includes("invoices:ingest");
+  const canEvaluate = !!user?.permissions.includes("invoices:evaluate");
   const canManageUsers = !!user?.permissions.includes("users:manage");
 
   const selectedApproval = useMemo(() => approvals.find(a => a.task_id === selectedApprovalId) ?? approvals[0] ?? null, [approvals, selectedApprovalId]);
@@ -330,6 +333,21 @@ export default function OpsConsolePage() {
     } catch (e) {
       handleRequestError(e, "Invoice submission failed.", setError, handleUnauthorized);
     } finally { setBusy(false); }
+  }
+
+  async function rerunInvestigation(invoiceId: string) {
+    setInvestigationBusy(true); setError(""); setNotice("");
+    try {
+      const result = await rerunExceptionInvestigation(invoiceId);
+      const detail = await fetchExceptionDetail(invoiceId);
+      setExceptionDetail(detail);
+      setDetailError(null);
+      setNotice(`Investigation run ${result.investigation.version} completed: ${result.investigation.evidence_status.replaceAll("_", " ")}. No invoice or approval state was changed.`);
+    } catch (e) {
+      handleRequestError(e, "Could not run the investigation.", setError, handleUnauthorized);
+    } finally {
+      setInvestigationBusy(false);
+    }
   }
 
   async function resolve(task: ApprovalTaskItem, decision: "approve" | "reject" | "request_info") {
@@ -501,7 +519,13 @@ export default function OpsConsolePage() {
           </section>
 
           <section className="panel detail-panel">
-            <div className="panel-heading"><div><h3>Exception investigation</h3><p>Invoice details, policy evaluation, evidence, and sanitized notes.</p></div>{exceptionDetail && <Status value={exceptionDetail.invoice.status} />}</div>
+            <div className="panel-heading">
+              <div><h3>Exception investigation</h3><p>Invoice details, policy evaluation, evidence, and sanitized notes.</p></div>
+              <div className="decision-actions">
+                {exceptionDetail && canEvaluate && <button className="button button-secondary" disabled={investigationBusy} onClick={() => exceptionDetail && void rerunInvestigation(exceptionDetail.invoice.id)}>{investigationBusy ? "Running investigation…" : "Run investigation"}</button>}
+                {exceptionDetail && <Status value={exceptionDetail.invoice.status} />}
+              </div>
+            </div>
             {detailError && <div className="alert alert-error"><b>Could not load investigation</b><span>{detailError}</span></div>}
             {detailLoading ? <div className="loading-bar"><span />Loading investigation details</div>
               : !exceptionDetail ? <Empty title="No exception selected" detail="Select an exception from the queue to inspect it." />
@@ -591,7 +615,8 @@ export default function OpsConsolePage() {
                 {detailLoading ? <div className="loading-bar"><span />Loading investigation context</div>
                   : detailError ? <div className="alert alert-error"><b>Could not load context</b><span>{detailError}</span></div>
                   : !exceptionDetail ? <p className="muted">No investigation detail available for this invoice.</p>
-                  : <div className="detail-grid" style={{marginTop:0}}>
+                  : <>
+                    <div className="detail-grid" style={{marginTop:0}}>
                       <div className="detail-card"><h4>Policy results</h4>
                         {exceptionDetail.policy_results.length === 0 ? <p className="muted">No policy reasons recorded.</p> : <div className="policy-list">{exceptionDetail.policy_results.map(r => <div className="policy-item" key={r.code}><div className="policy-item-head"><span className="reason-chip">{r.code.replaceAll("_"," ")}</span><span className="policy-triggered">Triggered</span></div><p>{r.explanation}</p>{r.requirement && <p className="policy-requirement">{r.requirement}</p>}</div>)}</div>}
                       </div>
@@ -599,7 +624,9 @@ export default function OpsConsolePage() {
                         {exceptionDetail.evidence.length === 0 ? <p className="muted">No audit evidence recorded.</p> : <div className="evidence-list">{exceptionDetail.evidence.slice(0,4).map(ev => <div className="event-row" key={ev.id}><b>{ev.action}</b><span>{ev.actor} ? {new Date(ev.created_at).toLocaleString()}</span><p>{ev.detail}</p></div>)}</div>}
                         <div style={{marginTop:"10px"}}><b style={{fontSize:"10px",color:"#344054"}}>Sanitized notes</b>{exceptionDetail.notes_available ? (exceptionDetail.sanitized_notes ? <pre className="notes-block" style={{marginTop:"6px"}}>{exceptionDetail.sanitized_notes}</pre> : <p className="muted">No notes provided.</p>) : <p className="muted">Notes unavailable.</p>}</div>
                       </div>
-                    </div>}
+                    </div>
+                    <div style={{marginTop:"12px"}}><InvestigationSections detail={exceptionDetail} /></div>
+                  </>}
               </div>
             </div>
           </section>}
@@ -632,9 +659,37 @@ export default function OpsConsolePage() {
   </div>;
 }
 
+function citationMetadata(citation: AIPolicyCitation) {
+  const pages = citation.page_numbers?.length ? citation.page_numbers.join(", ") : citation.page_start ? `${citation.page_start}${citation.page_end && citation.page_end !== citation.page_start ? `–${citation.page_end}` : ""}` : "";
+  return [citation.document_id ? `Document ${citation.document_id}` : "", citation.chunk_id ? `Chunk ${citation.chunk_id}` : "", pages ? `Page ${pages}` : ""].filter(Boolean).join(" · ");
+}
+
 function InvestigationSections({ detail }: { detail: ExceptionDetail }) {
   const view = buildInvestigationView(detail);
+  const confirmed = view.findings.filter((item) => item.classification === "confirmed");
+  const inferred = view.findings.filter((item) => item.classification === "inferred");
+  const unknown = view.findings.filter((item) => item.classification === "unknown");
+  const evidenceTone = view.evidenceStatus === "sufficient" ? "status-green" : view.evidenceStatus === "unavailable" ? "status-red" : view.evidenceStatus === "insufficient_evidence" ? "status-amber" : "status-neutral";
+
   return <>
+    {view.run && <div className="detail-card detail-span-2">
+      <div className="ai-section-head">
+        <div>
+          <h4>Investigation run</h4>
+          <p className="origin-note"><span className="origin-tag origin-deterministic">Fixed deterministic stages</span> Run {view.run.version} · {view.run.mode} · {new Date(view.run.completed_at).toLocaleString()}</p>
+        </div>
+        <span className={`status ${evidenceTone}`}>Evidence: {view.evidenceStatus.replaceAll("_", " ")}</span>
+      </div>
+      <div className="stage-list">
+        {view.stages.map((stage) => <div className="stage-row" key={stage.stage}>
+          <b>{stage.label}</b>
+          <Status value={stage.status} />
+          {stage.summary && <p>{stage.summary}</p>}
+        </div>)}
+      </div>
+      <p className="muted" style={{marginTop:"8px"}}>Policy retrieval: {view.policyRetrievalStatus.replaceAll("_", " ")}{view.policyRetrievalError ? ` · ${view.policyRetrievalError}` : ""}</p>
+    </div>}
+
     <div className="detail-card detail-span-2">
       <div className="ai-section-head">
         <div>
@@ -655,9 +710,62 @@ function InvestigationSections({ detail }: { detail: ExceptionDetail }) {
       </>}
     </div>
 
+    {view.complianceFindings.length > 0 && <div className="detail-card detail-span-2">
+      <h4>Policy compliance assessment</h4>
+      <p className="origin-note"><span className="origin-tag origin-deterministic">Deterministic rule outcomes · authoritative</span></p>
+      <div className="policy-list">{view.complianceFindings.map((item, idx) => <div className="policy-item" key={`${item.rule_code}-${idx}`}>
+        <div className="policy-item-head">
+          <span className="reason-chip">{item.rule_code.replaceAll("_", " ")}</span>
+          <span className="status status-neutral">{item.outcome.replaceAll("_", " ")}</span>
+          <span className="origin-tag origin-deterministic">{item.classification}</span>
+          {item.policy_basis_status === "insufficient_evidence" && <span className="status status-amber">Insufficient policy evidence</span>}
+        </div>
+        <p className="policy-requirement">{item.requirement}</p>
+        <p>{item.fact}</p>
+        <p className="muted">{item.rationale}</p>
+        {item.policy_citations.map((citation, cidx) => <div className="event-row" key={`${citation.citation}-${cidx}`}>
+          <b>{citation.citation}</b>
+          {citation.section && <span>{citation.section}</span>}
+          {citationMetadata(citation) && <span>{citationMetadata(citation)}</span>}
+          {citation.excerpt && <p>{citation.excerpt}</p>}
+        </div>)}
+      </div>)}</div>
+    </div>}
+
+    {view.findings.length > 0 && <div className="detail-card detail-span-2">
+      <h4>Confirmed facts, inferred findings and unknowns</h4>
+      <p className="origin-note"><span className="origin-tag origin-deterministic">Deterministic analysis from tenant-scoped records</span></p>
+      <div className="ai-two-col">
+        <div>
+          <b className="ai-subhead">Confirmed facts</b>
+          {confirmed.length === 0 ? <p className="ai-empty">No confirmed facts generated.</p> : <ul className="ai-list">{confirmed.map((item, i) => <li key={i}>{item.text}{item.rule_code ? ` (${item.rule_code.replaceAll("_", " ")})` : ""}</li>)}</ul>}
+          <b className="ai-subhead" style={{marginTop:"10px"}}>Unknowns</b>
+          {unknown.length === 0 ? <p className="ai-empty">No unknown business facts identified.</p> : <ul className="ai-list">{unknown.map((item, i) => <li key={i}>{item.text}</li>)}</ul>}
+        </div>
+        <div>
+          <b className="ai-subhead">Inferred findings</b>
+          {inferred.length === 0 ? <p className="ai-empty">No inferred findings generated.</p> : <ul className="ai-list">{inferred.map((item, i) => <li key={i}>{item.text}</li>)}</ul>}
+        </div>
+      </div>
+    </div>}
+
+    {view.evidenceGaps.length > 0 && <div className="detail-card">
+      <h4>Evidence gaps</h4>
+      <p className="origin-note"><span className="origin-tag origin-deterministic">Deterministic missing-information check</span></p>
+      <ul className="ai-list">{view.evidenceGaps.map((gap, i) => <li key={i}><b>{gap.classification}:</b> {gap.text}</li>)}</ul>
+    </div>}
+
+    {view.structuredRisk && <div className="detail-card">
+      <h4>Deterministic risk assessment</h4>
+      <p className="origin-note"><span className="origin-tag origin-deterministic">Deterministic rule outcome · authoritative</span></p>
+      <p className="ai-summary-text"><span className={`severity severity-${view.structuredRisk.severity}`}>{view.structuredRisk.severity}</span> {view.structuredRisk.rationale}</p>
+      {view.structuredRisk.financial_impact && <p className="ai-summary-text"><b>Financial impact:</b> {view.structuredRisk.financial_impact}</p>}
+      {view.structuredRisk.process_implications.length > 0 && <ul className="ai-list">{view.structuredRisk.process_implications.map((item, i) => <li key={i}>{item}</li>)}</ul>}
+    </div>}
+
     <div className="detail-card">
       <h4>Evidence and source references</h4>
-      <p className="origin-note"><span className="origin-tag origin-ai">AI-selected tenant-scoped references</span></p>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-selected tenant-scoped references</span> Model-generated details are unverified</p>
       {view.evidence.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No evidence references cited." : "Not available for this investigation status."}</p>
         : <div className="evidence-list">{view.evidence.map((ev, idx) => <div className="event-row" key={`${ev.source_type}-${ev.source_id}-${idx}`}><b>{ev.source_type} · {ev.source_id}</b>{ev.detail && <p>{ev.detail}</p>}</div>)}</div>}
     </div>
@@ -666,34 +774,45 @@ function InvestigationSections({ detail }: { detail: ExceptionDetail }) {
       <h4>Applicable policy citations</h4>
       <p className="origin-note"><span className="origin-tag origin-policy">Retrieved policy evidence</span></p>
       {view.citations.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No policy citations returned." : "Not available for this investigation status."}</p>
-        : <div className="evidence-list">{view.citations.map((c, idx) => <div className="event-row" key={`${c.citation}-${idx}`}><b>{c.citation}</b>{c.section && <span>{c.section}</span>}{c.excerpt && <p>{c.excerpt}</p>}</div>)}</div>}
+        : <div className="evidence-list">{view.citations.map((c, idx) => <div className="event-row" key={`${c.citation}-${idx}`}><b>{c.citation}</b>{c.section && <span>{c.section}</span>}{citationMetadata(c) && <span>{citationMetadata(c)}</span>}{c.excerpt && <p>{c.excerpt}</p>}</div>)}</div>}
     </div>
 
     <div className="detail-card detail-span-2">
-      <h4>Facts versus assumptions</h4>
-      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
+      <h4>AI statements versus assumptions</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation · unverified</span></p>
       <div className="ai-two-col">
-        <div><b className="ai-subhead">Verified facts</b>{view.facts.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No facts stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.facts.map((x, i) => <li key={i}>{x}</li>)}</ul>}</div>
-        <div><b className="ai-subhead">Assumptions</b>{view.assumptions.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No assumptions stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.assumptions.map((x, i) => <li key={i}>{x}</li>)}</ul>}</div>
+        <div><b className="ai-subhead">AI-reported statements (not verified facts)</b>{view.facts.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No statements stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.facts.map((x, i) => <li key={i}>{x}</li>)}</ul>}</div>
+        <div><b className="ai-subhead">AI assumptions</b>{view.assumptions.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No assumptions stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.assumptions.map((x, i) => <li key={i}>{x}</li>)}</ul>}</div>
       </div>
     </div>
 
     <div className="detail-card">
-      <h4>Risk assessment</h4>
-      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
-      <p className="ai-summary-text">{view.riskAssessment || (view.aiAvailable ? "No risk assessment stated." : "Not available for this investigation status.")}</p>
+      <h4>AI advisory risk view</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation · unverified</span></p>
+      <p className="ai-summary-text">{view.riskAssessment || (view.aiAvailable ? "No advisory risk view stated." : "Not available for this investigation status.")}</p>
     </div>
 
-    <div className="detail-card">
-      <h4>Recommended next action</h4>
-      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
-      <p className="ai-summary-text">{view.recommendedNextAction || (view.aiAvailable ? "No recommendation stated." : "Not available for this investigation status.")}</p>
+    <div className="detail-card detail-span-2">
+      <h4>Recommended actions</h4>
+      <p className="origin-note"><span className="origin-tag origin-deterministic">Deterministic recommendations · advisory</span></p>
+      {view.recommendations.length > 0 ? <div className="policy-list">{view.recommendations.map((rec, idx) => <div className="policy-item" key={`${rec.action}-${idx}`}>
+        <div className="policy-item-head">
+          <b>{rec.action}</b>
+          <span className="reason-chip">{rec.responsible_role}</span>
+          <span className="status status-neutral">Confidence: {rec.confidence}</span>
+        </div>
+        <p>{rec.rationale}</p>
+        {rec.required_information.length > 0 && <p className="muted"><b>Required information:</b> {rec.required_information.join("; ")}</p>}
+        {rec.evidence.length > 0 && <p className="muted"><b>Evidence:</b> {rec.evidence.map((item) => `${item.source_type} ${item.source_id}`).join("; ")}</p>}
+      </div>)}</div> : <p className="ai-empty">{view.recommendedNextAction ? "No deterministic recommendation; see the AI advisory next action below." : "No deterministic recommendation generated."}</p>}
+      <p className="origin-note" style={{marginTop:"10px"}}><span className="origin-tag origin-ai">AI advisory next action · unverified</span></p>
+      <p className="ai-summary-text">{view.recommendedNextAction || "Not available without a valid model result."}</p>
       <p className="advisory-box muted">{view.advisoryNote}</p>
     </div>
 
     <div className="detail-card">
-      <h4>Missing evidence</h4>
-      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation</span></p>
+      <h4>AI-reported missing evidence</h4>
+      <p className="origin-note"><span className="origin-tag origin-ai">AI-generated interpretation · unverified</span></p>
       {view.missingEvidence.length === 0 ? <p className="ai-empty">{view.aiAvailable ? "No missing evidence stated." : "Not available for this investigation status."}</p> : <ul className="ai-list">{view.missingEvidence.map((x, i) => <li key={i}>{x}</li>)}</ul>}
     </div>
 
@@ -705,8 +824,9 @@ function InvestigationSections({ detail }: { detail: ExceptionDetail }) {
         <div><dt>Deterministic requirement</dt><dd>{view.humanReview.required ? "Human review required" : "No human review required"}</dd></div>
         <div><dt>Approval task status</dt><dd>{view.humanReview.taskStatus ? statusLabel(view.humanReview.taskStatus) : "None"}</dd></div>
         <div><dt>Invoice status</dt><dd>{statusLabel(detail.invoice.status)}</dd></div>
+        {view.run?.approval_task_id && <div><dt>Approval task</dt><dd>{view.run.approval_task_id}</dd></div>}
       </dl>
-      <p className="muted" style={{marginTop:"10px"}}>Human approval decisions come only from the approval workflow. AI output cannot approve, reject, or close a task.</p>
+      <p className="muted" style={{marginTop:"10px"}}>Human approval decisions come only from the approval workflow. AI output and reruns cannot approve, reject, or close a task.</p>
     </div>
   </>;
 }

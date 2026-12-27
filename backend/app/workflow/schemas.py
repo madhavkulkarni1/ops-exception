@@ -81,6 +81,28 @@ class ExceptionQueueResponse(BaseModel):
 InvestigationStatus = Literal[
     "ok", "disabled", "pending", "fallback_deterministic", "failed"
 ]
+PolicyRetrievalStatus = Literal[
+    "pending", "not_applicable", "sufficient", "insufficient_evidence", "unavailable"
+]
+EvidenceStatus = Literal["sufficient", "insufficient_evidence", "unavailable"]
+StageStatus = Literal[
+    "pending",
+    "ok",
+    "insufficient_evidence",
+    "disabled",
+    "fallback_deterministic",
+    "failed",
+    "not_required",
+    "human_review_required",
+    "human_review_not_required",
+    "unavailable",
+]
+FindingClassification = Literal["confirmed", "inferred", "unknown"]
+ComplianceOutcome = Literal[
+    "potential_violation", "exception", "compliant", "insufficient_evidence"
+]
+RiskSeverity = Literal["low", "medium", "high"]
+RecommendationConfidence = Literal["low", "medium", "high"]
 
 
 class AIEvidenceReference(BaseModel):
@@ -89,6 +111,7 @@ class AIEvidenceReference(BaseModel):
     source_type: str
     source_id: str
     detail: str = ""
+    origin: Literal["deterministic_rule", "model_advisory"] = "model_advisory"
 
 
 class AIPolicyCitation(BaseModel):
@@ -97,6 +120,11 @@ class AIPolicyCitation(BaseModel):
     citation: str
     section: str = ""
     excerpt: str = ""
+    document_id: str = ""
+    chunk_id: str = ""
+    page_start: int | None = None
+    page_end: int | None = None
+    page_numbers: list[int] = Field(default_factory=list)
 
 
 class AIInvestigationResult(BaseModel):
@@ -111,6 +139,126 @@ class AIInvestigationResult(BaseModel):
     recommended_next_action: str
     missing_evidence: list[str]
     human_review_required: bool
+
+
+class InvestigationStageItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stage: str
+    label: str
+    status: StageStatus
+    summary: str = ""
+    completed_at: str | None = None
+
+
+class StructuredFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    classification: FindingClassification
+    text: str
+    rule_code: str | None = None
+    evidence: list[AIEvidenceReference] = Field(default_factory=list)
+
+
+class ComplianceFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule_code: str
+    classification: FindingClassification
+    outcome: ComplianceOutcome
+    requirement: str
+    fact: str
+    rationale: str
+    policy_basis_status: Literal["cited", "insufficient_evidence", "not_applicable"]
+    policy_citations: list[AIPolicyCitation] = Field(default_factory=list)
+
+
+class RiskAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    severity: RiskSeverity
+    rationale: str
+    rule_codes: list[str]
+    financial_impact: str | None = None
+    process_implications: list[str]
+    origin: Literal["deterministic_rule"] = "deterministic_rule"
+
+
+class RecommendedAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str
+    rationale: str
+    responsible_role: str
+    required_information: list[str]
+    confidence: RecommendationConfidence
+    evidence: list[AIEvidenceReference] = Field(default_factory=list)
+    origin: Literal["deterministic_rule"] = "deterministic_rule"
+
+
+class EvidenceGap(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+    classification: Literal["missing", "conflicting"] = "missing"
+    related_rule: str | None = None
+
+
+class InvestigationSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str
+    mode: Literal["evaluation", "rerun"]
+    version: int
+    actor: str
+    started_at: str
+    completed_at: str
+    correlation_id: str
+    investigation_status: InvestigationStatus = "pending"
+    policy_retrieval_status: PolicyRetrievalStatus = "pending"
+    policy_retrieval_error: str | None = None
+    evidence_status: EvidenceStatus = "sufficient"
+    stages: list[InvestigationStageItem]
+    findings: list[StructuredFinding]
+    compliance_findings: list[ComplianceFinding]
+    risk_assessment: RiskAssessment | None = None
+    recommendations: list[RecommendedAction]
+    evidence_gaps: list[EvidenceGap]
+    human_review_required: bool
+    approval_task_id: str | None = None
+    approval_task_status: str | None = None
+    invoice_status: str | None = None
+    ai_investigation: AIInvestigationResult | None = None
+    investigation_summary: str = ""
+
+
+class InvestigationRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    correlation_id: str | None = Field(default=None, max_length=64)
+
+
+class InvestigationRunResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    investigation: InvestigationSnapshot
+
+
+class InvestigationReviewEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str
+    actor: str
+    detail: str
+    created_at: str
+
+
+class InvestigationHistoryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    invoice_id: str
+    items: list[InvestigationSnapshot]
+    review_events: list[InvestigationReviewEvent]
 
 
 class PolicyResultItem(BaseModel):
@@ -139,3 +287,6 @@ class ExceptionDetailResponse(BaseModel):
     investigation_status: InvestigationStatus = "pending"
     ai_investigation: AIInvestigationResult | None = None
     investigation_summary: str = ""
+    policy_retrieval_status: PolicyRetrievalStatus = "pending"
+    policy_retrieval_error: str | None = None
+    investigation: InvestigationSnapshot | None = None

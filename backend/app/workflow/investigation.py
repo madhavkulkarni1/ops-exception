@@ -114,6 +114,17 @@ def build_investigation_prompt(request: InvestigationRequest) -> str:
         for item in request.policy_evidence
         if _valid_policy_evidence(item)
     ]
+    deterministic_analysis: dict[str, Any] = {
+        "evidence_status": state.get("evidence_status"),
+        "policy_retrieval_status": state.get("policy_retrieval_status"),
+        "human_review_required": bool(state.get("requires_hitl", False)),
+    }
+    for key in ("findings", "compliance_findings", "evidence_gaps", "recommendations"):
+        value = state.get(key)
+        if isinstance(value, list) and value:
+            deterministic_analysis[key] = value[:12]
+    if isinstance(state.get("risk_assessment"), dict):
+        deterministic_analysis["risk_assessment"] = state["risk_assessment"]
     payload = {
         "allowed_evidence_ids": allowed_evidence,
         "allowed_policy_citations": allowed_citations,
@@ -131,7 +142,10 @@ def build_investigation_prompt(request: InvestigationRequest) -> str:
                 "Use only the evidence source_id values and policy citations from the provided allowlists; "
                 "never fabricate evidence, facts, or citations."
             ),
-            "Separate verified facts from assumptions and list missing evidence explicitly.",
+            (
+                "Separate evidence-linked observations from assumptions. Model statements are "
+                "advisory and are not verified facts. List missing evidence explicitly."
+            ),
             (
                 "Return ONLY a JSON object with keys: exception_summary, evidence, policy_citations, "
                 "facts, assumptions, risk_assessment, recommended_next_action, missing_evidence."
@@ -141,6 +155,7 @@ def build_investigation_prompt(request: InvestigationRequest) -> str:
                 "list of objects {citation, section, excerpt} using exact allowlisted citations."
             ),
         ],
+        "deterministic_analysis": deterministic_analysis,
         "deterministic_findings": {
             "invoice_id": state.get("invoice_id"),
             "invoice_number": state.get("invoice_number"),
@@ -205,26 +220,32 @@ def parse_investigation_response(raw: str, request: InvestigationRequest, *, mod
     def _reject_injected(text: str) -> None:
         if text and sanitize_untrusted_text(text)[1]:
             raise InvestigationModelError("Investigation output contained untrusted instruction patterns.")
+        if text and _FORBIDDEN_ADVICE.search(text):
+            raise InvestigationModelError("Investigation response attempted autonomous authorization.")
 
     _reject_injected(summary)
     _reject_injected(risk)
     _reject_injected(action)
+    cleaned_lists: dict[str, list[str]] = {}
     for key in ("facts", "assumptions", "missing_evidence"):
-        for item in _clean_list(payload.get(key, [])):
+        values = _clean_list(payload.get(key, []))
+        for item in values:
             _reject_injected(item)
+        cleaned_lists[key] = values
 
     evidence_items = payload.get("evidence", [])
     citations = payload.get("policy_citations", [])
     if not isinstance(evidence_items, list) or not isinstance(citations, list):
         raise InvestigationModelError("Malformed evidence or citation list.")
 
-    allowed_evidence = {
-        str(item["source_id"]): str(item["source_type"])
-        for item in request.evidence_bundle.get("evidence_items", [])
-        if isinstance(item, dict) and item.get("source_id")
-    }
+    allowed_evidence: dict[str, set[str]] = {}
+    for item in request.evidence_bundle.get("evidence_items", []):
+        if isinstance(item, dict) and item.get("source_id"):
+            allowed_evidence.setdefault(str(item["source_id"]), set()).add(
+                str(item.get("source_type") or "evidence")
+            )
     allowed_policies = {
-        str(item["citation"]): _clean_text(item.get("content"), max_chars=4000)
+        str(item["citation"]): item
         for item in request.policy_evidence
         if _valid_policy_evidence(item)
     }
@@ -236,33 +257,54 @@ def parse_investigation_response(raw: str, request: InvestigationRequest, *, mod
         source_id = str(entry.get("source_id") or "")
         if source_id not in allowed_evidence:
             raise InvestigationModelError("Fabricated or out-of-scope evidence reference.")
+        claimed_type = str(entry.get("source_type") or "")
+        allowed_types = allowed_evidence[source_id]
+        if claimed_type and claimed_type not in allowed_types:
+            raise InvestigationModelError("Evidence source type does not match the allowed record.")
         detail = _clean_text(entry.get("detail"), max_chars=400)
         _reject_injected(detail)
         validated_evidence.append(
             {
-                "source_type": str(entry.get("source_type") or allowed_evidence[source_id]),
+                "source_type": claimed_type or sorted(allowed_types)[0],
                 "source_id": source_id,
                 "detail": detail,
+                "origin": "model_advisory",
             }
         )
 
-    validated_citations: list[dict[str, str]] = []
+    validated_citations: list[dict[str, Any]] = []
     for entry in citations[:_MAX_ITEMS]:
         if not isinstance(entry, dict):
             raise InvestigationModelError("Malformed citation entry.")
         citation = str(entry.get("citation") or "")
         if citation not in allowed_policies:
             raise InvestigationModelError("Fabricated or out-of-scope policy citation.")
+        source = allowed_policies[citation]
+        source_content = _clean_text(source.get("content"), max_chars=4000)
         excerpt = _clean_text(entry.get("excerpt"), max_chars=400)
         if excerpt and re.sub(r"\s+", " ", excerpt).lower() not in re.sub(
-            r"\s+", " ", allowed_policies[citation]
+            r"\s+", " ", source_content
         ).lower():
             raise InvestigationModelError("Citation excerpt does not match retrieved policy text.")
+        source_section = _clean_text(source.get("section"), max_chars=200)
+        claimed_section = _clean_text(entry.get("section"), max_chars=200)
+        if claimed_section and source_section and claimed_section != source_section:
+            raise InvestigationModelError("Citation section does not match retrieved policy metadata.")
+        page_numbers = [
+            page
+            for page in (source.get("page_numbers") or [])
+            if isinstance(page, int) and not isinstance(page, bool) and page > 0
+        ]
         validated_citations.append(
             {
                 "citation": citation,
-                "section": _clean_text(entry.get("section"), max_chars=200),
+                "section": source_section,
                 "excerpt": excerpt,
+                "document_id": _clean_text(source.get("document_id"), max_chars=64),
+                "chunk_id": _clean_text(source.get("chunk_id"), max_chars=64),
+                "page_start": page_numbers[0] if page_numbers else source.get("page_start"),
+                "page_end": page_numbers[-1] if page_numbers else source.get("page_end"),
+                "page_numbers": page_numbers,
             }
         )
 
@@ -271,11 +313,11 @@ def parse_investigation_response(raw: str, request: InvestigationRequest, *, mod
         exception_summary=summary,
         evidence=validated_evidence,
         policy_citations=validated_citations,
-        facts=_clean_list(payload.get("facts", [])),
-        assumptions=_clean_list(payload.get("assumptions", [])),
+        facts=cleaned_lists["facts"],
+        assumptions=cleaned_lists["assumptions"],
         risk_assessment=risk,
         recommended_next_action=action,
-        missing_evidence=_clean_list(payload.get("missing_evidence", [])),
+        missing_evidence=cleaned_lists["missing_evidence"],
         human_review_required=bool(request.state.get("requires_hitl", False)),
         model=model,
     )
