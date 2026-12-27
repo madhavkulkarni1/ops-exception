@@ -7,6 +7,7 @@ vector search, S3, or invoice-extraction code.
 
 from __future__ import annotations
 
+import logging
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -14,6 +15,9 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
+
+
+logger = logging.getLogger("opsexception.policy.extraction")
 
 
 class PolicyExtractionError(ValueError):
@@ -84,6 +88,93 @@ def _looks_encrypted_pdf(exc: Exception) -> bool:
     return "encrypt" in message or "password" in message or "aes" in message and "decrypt" in message
 
 
+def _pdf_page_has_nontext_content(page: Any) -> bool:
+    """Return True when a PDF page likely holds meaningful non-text content.
+
+    Scanned pages are represented as embedded images (image XObjects, inline
+    images or image annotation appearances), so image detection separates them
+    from genuinely blank pages. Any inspection failure returns True: an
+    unreadable page must never be treated as blank, so callers preserve it and
+    may attempt OCR instead of silently dropping its content.
+    """
+    try:
+        resources = page.get("/Resources")
+        if resources is None:
+            inherited = getattr(page, "get_inherited", None)
+            if callable(inherited):
+                resources = inherited("/Resources")
+        if resources is not None:
+            if hasattr(resources, "get_object"):
+                resources = resources.get_object()
+            if not hasattr(resources, "get"):
+                return True
+            xobjects = resources.get("/XObject")
+            if xobjects is not None:
+                if hasattr(xobjects, "get_object"):
+                    xobjects = xobjects.get_object()
+                if not hasattr(xobjects, "values"):
+                    return True
+                for xobject in xobjects.values():
+                    if hasattr(xobject, "get_object"):
+                        xobject = xobject.get_object()
+                    if not hasattr(xobject, "get"):
+                        return True
+                    if xobject.get("/Subtype") == "/Image":
+                        return True
+        annots = page.get("/Annots")
+        if annots is not None:
+            if hasattr(annots, "get_object"):
+                annots = annots.get_object()
+            for annot in annots:
+                if hasattr(annot, "get_object"):
+                    annot = annot.get_object()
+                if not hasattr(annot, "get"):
+                    return True
+                if annot.get("/Subtype") == "/Image":
+                    return True
+                appearance = annot.get("/AP")
+                if appearance is not None:
+                    if hasattr(appearance, "get_object"):
+                        appearance = appearance.get_object()
+                    if hasattr(appearance, "get"):
+                        normal = appearance.get("/N")
+                        if normal is not None:
+                            if hasattr(normal, "get_object"):
+                                normal = normal.get_object()
+                            if not hasattr(normal, "get"):
+                                return True
+                            if normal.get("/Subtype") == "/Image":
+                                return True
+                            ap_resources = normal.get("/Resources")
+                            if ap_resources is not None:
+                                if hasattr(ap_resources, "get_object"):
+                                    ap_resources = ap_resources.get_object()
+                                if not hasattr(ap_resources, "get"):
+                                    return True
+                                ap_xobjects = ap_resources.get("/XObject")
+                                if ap_xobjects is not None:
+                                    if hasattr(ap_xobjects, "get_object"):
+                                        ap_xobjects = ap_xobjects.get_object()
+                                    if not hasattr(ap_xobjects, "values"):
+                                        return True
+                                    for xobject in ap_xobjects.values():
+                                        if hasattr(xobject, "get_object"):
+                                            xobject = xobject.get_object()
+                                        if not hasattr(xobject, "get"):
+                                            return True
+                                        if xobject.get("/Subtype") == "/Image":
+                                            return True
+        contents = page.get_contents()
+        if contents is not None:
+            data = contents.get_data() if hasattr(contents, "get_data") else bytes(contents)
+            # Inline image starts with BI, image dict and ID binary data.
+            if re.search(rb"(?:^|\s)BI\s+/[A-Za-z0-9]+\s", data):
+                return True
+        return False
+    except Exception:
+        return True
+
+
 def _ocr_pdf_bytes_page(content: bytes, page_number: int) -> tuple[str, str | None]:
     """Optional OCR fallback for scanned PDFs.
 
@@ -147,13 +238,19 @@ def extract_pdf_document(filename: str, content: bytes) -> ExtractionResult:
                 raise PolicyExtractionError("Encrypted PDFs are not supported.") from exc
             raise PolicyExtractionError(f"PDF page {page_number} could not be read.") from exc
 
-        if len(native_text) >= _MIN_PDF_NATIVE_CHARS:
+        has_nontext = _pdf_page_has_nontext_content(page)
+        if len(native_text) >= _MIN_PDF_NATIVE_CHARS or not has_nontext:
             method = "pdf_native"
             text = native_text
         else:
             ocr_text, ocr_error = _ocr_pdf_bytes_page(content, page_number)
             if ocr_error:
                 ocr_errors.append(f"page {page_number}: {ocr_error}")
+                logger.warning(
+                    "OCR fallback failed for PDF page %d: %s",
+                    page_number,
+                    ocr_error,
+                )
             if ocr_text:
                 method = "pdf_ocr"
                 text = ocr_text
@@ -203,25 +300,84 @@ def _docx_text_from_element(elem: ET.Element) -> str:
     return "".join(parts)
 
 
+def _docx_cell_text(cell: ET.Element) -> str:
+    paras = []
+    for para in cell.findall(f".//{_W_NS}p"):
+        t = _normalize_text(_docx_text_from_element(para))
+        if t:
+            paras.append(" ".join(t.split()))
+    return " ".join(paras).strip()
+
+
+def _docx_cell_grid_span(cell: ET.Element) -> int:
+    tcpr = cell.find(f"./{_W_NS}tcPr")
+    if tcpr is None:
+        return 1
+    grid_span = tcpr.find(f"./{_W_NS}gridSpan")
+    if grid_span is None:
+        return 1
+    raw = grid_span.attrib.get(_W_NS + "val")
+    try:
+        span = int(raw) if raw is not None else 1
+    except (TypeError, ValueError):
+        return 1
+    return span if span > 0 else 1
+
+
+def _docx_cell_vmerge(cell: ET.Element) -> str | None:
+    """Return 'restart', 'continue' or None for a cell's vertical merge metadata.
+
+    A missing value means 'continue' per OOXML. Unknown values are malformed
+    metadata and are ignored so the cell keeps its own text in its own column.
+    """
+    tcpr = cell.find(f"./{_W_NS}tcPr")
+    if tcpr is None:
+        return None
+    vmerge = tcpr.find(f"./{_W_NS}vMerge")
+    if vmerge is None:
+        return None
+    raw = vmerge.attrib.get(_W_NS + "val")
+    if raw is None:
+        return "continue"
+    value = raw.strip().lower()
+    if value in {"restart", "continue"}:
+        return value
+    return None
+
+
 def _docx_table_to_text(table: ET.Element) -> str:
     rows: list[str] = []
+    # Grid column -> (grid span, anchor text) for vertical merges that are
+    # active from the previous row.
+    vmerge_active: dict[int, tuple[int, str]] = {}
     for row in table.findall(f".//{_W_NS}tr"):
         cells: list[str] = []
+        next_vmerge_active: dict[int, tuple[int, str]] = {}
+        column = 0
         for cell in row.findall(f"./{_W_NS}tc"):
-            paras = []
-            for para in cell.findall(f".//{_W_NS}p"):
-                t = _normalize_text(_docx_text_from_element(para))
-                if t:
-                    paras.append(" ".join(t.split()))
-            cell_text = " ".join(paras).strip()
-            cells.append(cell_text)
+            text = _docx_cell_text(cell)
+            span = _docx_cell_grid_span(cell)
+            vmerge = _docx_cell_vmerge(cell)
+            if vmerge == "restart":
+                cells.append(text)
+                next_vmerge_active[column] = (span, text)
+            elif vmerge == "continue":
+                anchor = vmerge_active.get(column)
+                if anchor is not None and anchor[0] == span:
+                    # Valid continuation: suppress this cell's own text and
+                    # keep the column filled with the active anchor value.
+                    cells.append(anchor[1])
+                    next_vmerge_active[column] = anchor
+                else:
+                    # Missing or mismatched merge metadata: keep the cell's
+                    # own text at its column instead of suppressing it.
+                    cells.append(text)
+            else:
+                cells.append(text)
+            column += span
+        vmerge_active = next_vmerge_active
         if any(cells):
-            # collapse adjacent duplicate cells from merged spans representation
-            compact: list[str] = []
-            for c in cells:
-                if not compact or c != compact[-1]:
-                    compact.append(c)
-            rows.append(" | ".join(compact).strip())
+            rows.append(" | ".join(cells).strip())
     return "\n".join(rows).strip()
 
 
