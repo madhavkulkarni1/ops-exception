@@ -25,6 +25,8 @@ class _OptionalWorkflowState(TypedDict, total=False):
     ai_investigation: dict[str, Any] | None
     investigation_status: str
     investigation_error: str | None
+    policy_retrieval_status: str
+    policy_retrieval_error: str | None
 
 
 class InvoiceWorkflowState(_OptionalWorkflowState):

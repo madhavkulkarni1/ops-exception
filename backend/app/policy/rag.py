@@ -1,5 +1,6 @@
 ﻿import asyncio
 import hashlib
+import json
 import logging
 import math
 import re
@@ -8,7 +9,8 @@ from functools import lru_cache
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select, type_coerce
+from sqlalchemy import delete, func, select, type_coerce
+from sqlalchemy.exc import IntegrityError
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +39,24 @@ class PolicyIngestResult:
     chunk_count: int
     embedding_model: str
     embedding_dimensions: int
+
+
+@dataclass(frozen=True)
+class PolicyEvidenceContext:
+    """Controlled retrieval output for LangGraph policy evidence nodes."""
+
+    tenant_id: str
+    query: str
+    evidence: list[dict]
+    insufficient_evidence: bool
+    status: str
+    citations: list[str]
+
+
+def _validate_tenant_id(tenant_id: str, *, operation: str) -> str:
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise PolicyRAGError(f"A tenant_id is required for policy {operation}.")
+    return tenant_id.strip()
 
 
 @lru_cache(maxsize=1)
@@ -73,6 +93,10 @@ async def _embed(texts: list[str]) -> list[list[float]]:
             redact_text(str(exc)),
         )
         raise PolicyRAGError("The local embedding model could not create embeddings.") from exc
+    if len(vectors) != len(texts):
+        raise PolicyRAGError(
+            "The local embedding model returned an incomplete embedding batch."
+        )
     for vector in vectors:
         _validate_embedding_dimensions(vector)
     return vectors
@@ -109,15 +133,143 @@ def _chunk_text(text: str, max_chars: int = 1800, overlap: int = 200) -> list[tu
     return [(chunk.section, chunk.content) for chunk in chunks]
 
 
+_CHUNK_METADATA_PREFIX = "chunkmeta:"
+
+
+def _normalize_page_numbers(values: Any) -> list[int]:
+    if not isinstance(values, (list, tuple)):
+        return []
+    pages: set[int] = set()
+    for value in values:
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            page = int(value)
+        except (TypeError, ValueError):
+            continue
+        if page > 0:
+            pages.add(page)
+    return sorted(pages)
+
+
+def _encode_chunk_metadata(
+    section: str | None,
+    page_numbers: list[int] | None = None,
+) -> str | None:
+    """Store section and page metadata as distinct values in existing storage.
+
+    The schema has no dedicated page/metadata column. JSON in the existing
+    section text field keeps section and page values separate and decodable
+    without a migration. Rows without page metadata keep a plain section.
+    """
+    pages = _normalize_page_numbers(page_numbers)
+    if not pages:
+        return section
+    section_text = (section or "").strip() or None
+    template = {
+        "section": "",
+        "page_start": pages[0],
+        "page_end": pages[-1],
+        "page_numbers": pages,
+    }
+    while True:
+        payload = {**template, "section": section_text}
+        encoded = _CHUNK_METADATA_PREFIX + json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":")
+        )
+        if len(encoded) <= 255 or not section_text:
+            return encoded[:255]
+        overflow = len(encoded) - 255
+        section_text = section_text[:-max(1, overflow)].rstrip() or None
+
+
+def _decode_chunk_metadata(stored_section: str | None) -> tuple[str | None, list[int]]:
+    if not stored_section:
+        return None, []
+    text = stored_section.strip()
+    if not text.startswith(_CHUNK_METADATA_PREFIX):
+        return stored_section, []
+    try:
+        payload = json.loads(text[len(_CHUNK_METADATA_PREFIX):])
+    except (TypeError, ValueError):
+        return stored_section, []
+    if not isinstance(payload, dict):
+        return stored_section, []
+    raw_section = payload.get("section")
+    section = raw_section.strip() if isinstance(raw_section, str) and raw_section.strip() else None
+    pages = _normalize_page_numbers(payload.get("page_numbers"))
+    if not pages:
+        start_values = _normalize_page_numbers([payload.get("page_start")])
+        end_values = _normalize_page_numbers([payload.get("page_end")])
+        if start_values:
+            start = start_values[0]
+            end = end_values[0] if end_values and end_values[0] >= start else start
+            pages = list(range(start, end + 1))
+    return section, pages
+
+
+async def _stored_chunk_count(
+    session: "AsyncSession", *, tenant_id: str, document_id: str,
+) -> int:
+    count = await session.scalar(
+        select(func.count())
+        .select_from(PolicyChunk)
+        .where(
+            PolicyChunk.tenant_id == tenant_id,
+            PolicyChunk.document_id == document_id,
+        )
+    )
+    return int(count or 0)
+
+
+async def _persist_policy_chunks(
+    session: "AsyncSession",
+    *,
+    document: PolicyDocument,
+    tenant_id: str,
+    chunks: list[Any],
+    embeddings: list[list[float]],
+) -> int:
+    """Replace a document's chunks inside the caller's transaction."""
+    await session.execute(
+        delete(PolicyChunk).where(
+            PolicyChunk.tenant_id == tenant_id,
+            PolicyChunk.document_id == document.id,
+        )
+    )
+    for chunk, vector in zip(chunks, embeddings, strict=True):
+        session.add(PolicyChunk(
+            id=new_id("pch"),
+            tenant_id=tenant_id,
+            document_id=document.id,
+            chunk_index=chunk.chunk_index,
+            section=_encode_chunk_metadata(chunk.section, chunk.page_numbers),
+            content=chunk.content,
+            embedding=vector,
+        ))
+    await session.flush()
+    stored = await _stored_chunk_count(session, tenant_id=tenant_id, document_id=document.id)
+    if stored != len(chunks):
+        raise PolicyRAGError(
+            "Policy indexing is incomplete; the document was not marked as indexed."
+        )
+    return stored
+
+
 async def ingest_policy(
     session: "AsyncSession", *, tenant_id: str, actor: str, filename: str,
     title: str, version: str, content: bytes,
 ) -> PolicyIngestResult:
     """Extract, chunk, embed and stage a tenant-scoped policy document.
 
+    Exact duplicates are rejected. Re-ingesting changed content for the same
+    tenant, filename and title replaces the document's chunks atomically. An
+    incomplete previous ingestion is repaired by the same path.
+
     The caller owns the transaction and commits after adding any audit event so
     the document, chunks and audit trail are persisted atomically.
     """
+    tenant_id = _validate_tenant_id(tenant_id, operation="ingestion")
     if len(content) > settings.max_upload_bytes:
         raise PolicyRAGError("Policy document exceeds the configured upload limit.")
     allowed = (".pdf", ".txt", ".md", ".markdown", ".docx")
@@ -125,11 +277,33 @@ async def ingest_policy(
         # Keep legacy message substring for existing clients/tests.
         raise PolicyRAGError("Only PDF, TXT and Markdown policy documents are supported (DOCX also supported).")
     digest = hashlib.sha256(content).hexdigest()
-    existing = await session.scalar(select(PolicyDocument).where(
+    normalized_filename = filename[:255]
+    normalized_title = title.strip()
+    normalized_version = version.strip()
+
+    existing_by_hash = await session.scalar(select(PolicyDocument).where(
         PolicyDocument.tenant_id == tenant_id, PolicyDocument.sha256 == digest
     ))
-    if existing:
-        raise PolicyRAGError("This exact policy document has already been uploaded.")
+    reingest_doc: PolicyDocument | None = None
+    if existing_by_hash is not None:
+        existing_chunks = await _stored_chunk_count(
+            session, tenant_id=tenant_id, document_id=existing_by_hash.id
+        )
+        if existing_by_hash.status == "indexed" and existing_chunks > 0:
+            raise PolicyRAGError("This exact policy document has already been uploaded.")
+        # Recover a document left incomplete by an earlier failed ingestion.
+        reingest_doc = existing_by_hash
+    else:
+        # Changed content for the same tenant document replaces it in place.
+        reingest_doc = await session.scalar(
+            select(PolicyDocument)
+            .where(
+                PolicyDocument.tenant_id == tenant_id,
+                PolicyDocument.original_filename == normalized_filename,
+                PolicyDocument.title == normalized_title,
+            )
+            .order_by(PolicyDocument.created_at.desc(), PolicyDocument.id.asc())
+        )
 
     try:
         extracted = extract_policy_document(filename, content)
@@ -143,20 +317,60 @@ async def ingest_policy(
     if not chunks:
         raise PolicyRAGError("No policy sections could be extracted.")
 
+    # Generate every embedding before touching stored records so embedding
+    # failures leave existing documents and chunks unchanged.
     embeddings = await _embed([chunk.content for chunk in chunks])
-    doc = PolicyDocument(
-        id=new_id("pdoc"), tenant_id=tenant_id, title=title.strip(),
-        original_filename=filename[:255], sha256=digest, version=version.strip(),
-        status="indexed", uploaded_by=actor,
-    )
-    session.add(doc)
-    await session.flush()
-    for chunk, vector in zip(chunks, embeddings, strict=True):
-        session.add(PolicyChunk(
-            id=new_id("pch"), tenant_id=tenant_id, document_id=doc.id,
-            chunk_index=chunk.chunk_index, section=chunk.section, content=chunk.content, embedding=vector,
-        ))
-    await session.flush()
+    if len(embeddings) != len(chunks):
+        raise PolicyRAGError("Policy embedding generation is incomplete.")
+
+    try:
+        async with session.begin_nested():
+            if reingest_doc is not None:
+                doc = reingest_doc
+                doc.title = normalized_title
+                doc.original_filename = normalized_filename
+                doc.sha256 = digest
+                doc.version = normalized_version
+                doc.uploaded_by = actor
+                doc.status = "processing"
+                await session.flush()
+            else:
+                doc = PolicyDocument(
+                    id=new_id("pdoc"), tenant_id=tenant_id, title=normalized_title,
+                    original_filename=normalized_filename, sha256=digest,
+                    version=normalized_version, status="processing", uploaded_by=actor,
+                )
+                session.add(doc)
+                await session.flush()
+
+            stored_count = await _persist_policy_chunks(
+                session,
+                document=doc,
+                tenant_id=tenant_id,
+                chunks=chunks,
+                embeddings=embeddings,
+            )
+            if stored_count != len(chunks):
+                raise PolicyRAGError(
+                    "Policy indexing is incomplete; the document was not marked as indexed."
+                )
+            # Publish the document only after every chunk is persisted.
+            doc.status = "indexed"
+            await session.flush()
+    except PolicyRAGError:
+        raise
+    except IntegrityError as exc:
+        raise PolicyRAGError("This exact policy document has already been uploaded.") from exc
+    except Exception as exc:
+        logger.error(
+            "Policy ingestion failed while indexing document for tenant %s: %s",
+            redact_text(tenant_id),
+            redact_text(str(exc)),
+        )
+        raise PolicyRAGError(
+            "Policy indexing failed; the document was not marked as indexed."
+        ) from exc
+
     result = PolicyIngestResult(
         document=doc,
         extracted_chars=len(extracted.text),
@@ -180,10 +394,22 @@ async def ingest_policy(
     return result
 
 
-def _citation(*, title: str, version: str, section: str | None, chunk_index: int) -> str:
-    return f"{title} v{version}" + (
+def _citation(
+    *,
+    title: str,
+    version: str,
+    section: str | None,
+    chunk_index: int,
+    page_numbers: list[int] | None = None,
+) -> str:
+    citation = f"{title} v{version}" + (
         f", {section}" if section else f", chunk {chunk_index + 1}"
     )
+    pages = _normalize_page_numbers(page_numbers)
+    if pages:
+        label = "page" if len(pages) == 1 else "pages"
+        citation += f", {label} {', '.join(str(page) for page in pages)}"
+    return citation
 
 
 def _candidate_document(
@@ -196,30 +422,46 @@ def _candidate_document(
     section: str | None,
     chunk_index: int,
     content: str,
+    tenant_id: str | None = None,
+    page_numbers: list[int] | None = None,
 ) -> dict:
+    pages = _normalize_page_numbers(page_numbers)
     return {
+        "tenant_id": tenant_id,
         "chunk_id": chunk_id,
         "document_id": document_id,
         "title": title,
         "version": version,
         "filename": filename,
         "section": section,
+        "page_start": pages[0] if pages else None,
+        "page_end": pages[-1] if pages else None,
+        "page_numbers": pages,
         "chunk_index": chunk_index,
         "content": content,
         "citation": _citation(
-            title=title, version=version, section=section, chunk_index=chunk_index
+            title=title,
+            version=version,
+            section=section,
+            chunk_index=chunk_index,
+            page_numbers=pages,
         ),
     }
 
 
 def _policy_candidate(*, row: PolicyChunk, doc: PolicyDocument) -> dict:
+    section, pages = _decode_chunk_metadata(row.section)
+    row_tenant = getattr(row, "tenant_id", None)
+    doc_tenant = getattr(doc, "tenant_id", None)
     return _candidate_document(
+        tenant_id=row_tenant if row_tenant == doc_tenant else None,
         chunk_id=row.id,
         document_id=doc.id,
         title=doc.title,
         version=doc.version,
         filename=doc.original_filename,
-        section=row.section,
+        section=section,
+        page_numbers=pages,
         chunk_index=row.chunk_index,
         content=row.content,
     )
@@ -231,13 +473,16 @@ def _candidate_from_row(row: PolicyChunk, doc: PolicyDocument) -> dict:
 
 def _candidate_from_projection(row: Any) -> dict:
     # Row is a SQLAlchemy Row mapping selected without embedding columns.
+    section, pages = _decode_chunk_metadata(row.section)
     return _candidate_document(
+        tenant_id=getattr(row, "tenant_id", None),
         chunk_id=row.chunk_id,
         document_id=row.document_id,
         title=row.title,
         version=row.version,
         filename=row.filename,
-        section=row.section,
+        section=section,
+        page_numbers=pages,
         chunk_index=row.chunk_index,
         content=row.content,
     )
@@ -291,30 +536,143 @@ def _lexical_candidates(
     return lexical_search(query, index, top_k=limit)
 
 
+def _valid_citation_metadata(document: dict) -> bool:
+    required_text = ("chunk_id", "document_id", "title", "version", "filename", "content")
+    if any(
+        not isinstance(document.get(field), str) or not document[field].strip()
+        for field in required_text
+    ):
+        return False
+    chunk_index = document.get("chunk_index")
+    if isinstance(chunk_index, bool) or not isinstance(chunk_index, int) or chunk_index < 0:
+        return False
+    section = document.get("section")
+    if section is not None and not isinstance(section, str):
+        return False
+    pages = document.get("page_numbers")
+    if pages is not None:
+        if not isinstance(pages, list):
+            return False
+        if any(
+            isinstance(page, bool) or not isinstance(page, int) or page < 1
+            for page in pages
+        ):
+            return False
+    return True
+
+
+def _sanitize_ranking(
+    items: list[dict[str, object]],
+    *,
+    tenant_id: str | None,
+) -> list[dict[str, object]]:
+    """Drop invalid, duplicate or cross-tenant candidates from one source."""
+    cleaned: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        document = item.get("document")
+        if not isinstance(document, dict) or not _valid_citation_metadata(document):
+            logger.warning("Dropping policy candidate with incomplete citation metadata.")
+            continue
+        if tenant_id is not None and document.get("tenant_id") != tenant_id:
+            logger.warning("Dropping policy candidate outside the requested tenant.")
+            continue
+        chunk_id = document["chunk_id"]
+        if chunk_id in seen:
+            continue
+        seen.add(chunk_id)
+        safe_document = dict(document)
+        pages = _normalize_page_numbers(safe_document.get("page_numbers"))
+        safe_document["page_numbers"] = pages
+        safe_document["page_start"] = pages[0] if pages else None
+        safe_document["page_end"] = pages[-1] if pages else None
+        safe_document["citation"] = _citation(
+            title=safe_document["title"],
+            version=safe_document["version"],
+            section=safe_document.get("section"),
+            chunk_index=safe_document["chunk_index"],
+            page_numbers=pages,
+        )
+        cleaned.append({**item, "document": safe_document})
+    return cleaned
+
+
+def _candidate_meets_threshold(
+    candidate: dict[str, object], *, min_score: float,
+) -> bool:
+    try:
+        return float(candidate.get("score", 0.0)) >= min_score
+    except (TypeError, ValueError):
+        return False
+
+
+def _filter_candidates(
+    candidates: list[dict[str, object]],
+    *,
+    tenant_id: str,
+    min_score: float,
+) -> list[dict[str, object]]:
+    """Enforce tenant-scoped relevance thresholds and candidate deduplication."""
+    filtered: list[dict[str, object]] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        if not _candidate_meets_threshold(candidate, min_score=min_score):
+            continue
+        document = candidate.get("document")
+        if not isinstance(document, dict):
+            continue
+        if document.get("tenant_id") != tenant_id:
+            continue
+        chunk_id = document.get("chunk_id")
+        if not isinstance(chunk_id, str) or not chunk_id or chunk_id in seen:
+            continue
+        seen.add(chunk_id)
+        filtered.append(candidate)
+    return filtered
+
+
 def _fused_policy_results(
     *,
     semantic: list[dict[str, object]],
     lexical: list[dict[str, object]],
     limit: int,
+    tenant_id: str | None = None,
 ) -> list[dict]:
+    safe_semantic = _sanitize_ranking(semantic, tenant_id=tenant_id)
+    safe_lexical = _sanitize_ranking(lexical, tenant_id=tenant_id)
     fused = rrf_fuse_rankings(
-        {"semantic": semantic, "lexical": lexical},
+        {"semantic": safe_semantic, "lexical": safe_lexical},
         rrf_k=60,
         id_field="chunk_id",
     )
     results: list[dict] = []
-    for row in fused[:limit]:
+    seen: set[str] = set()
+    for row in fused:
+        if len(results) >= limit:
+            break
         document = row["document"]
+        chunk_id = document["chunk_id"]
+        if chunk_id in seen:
+            continue
+        if tenant_id is not None and document.get("tenant_id") != tenant_id:
+            continue
+        seen.add(chunk_id)
         semantic_score = row["source_scores"].get("semantic")
         lexical_score = row["source_scores"].get("lexical")
         sources = [name for name in ("semantic", "lexical") if name in row["source_scores"]]
         results.append(
             {
+                "tenant_id": document.get("tenant_id"),
                 "document_id": document["document_id"],
                 "title": document["title"],
                 "version": document["version"],
                 "filename": document["filename"],
                 "section": document["section"],
+                "page_start": document.get("page_start"),
+                "page_end": document.get("page_end"),
+                "page_numbers": document.get("page_numbers", []),
                 "chunk_id": document["chunk_id"],
                 "chunk_index": document["chunk_index"],
                 "content": document["content"],
@@ -347,6 +705,7 @@ def _lexical_projection_statement(*, tenant_id: str):
     # Projection excludes PolicyChunk.embedding (pgvector) for lexical-only work.
     return (
         select(
+            PolicyChunk.tenant_id.label("tenant_id"),
             PolicyChunk.id.label("chunk_id"),
             PolicyChunk.document_id.label("document_id"),
             PolicyChunk.chunk_index.label("chunk_index"),
@@ -382,6 +741,7 @@ async def search_policy(
     use ``retrieval_sources``/``semantic_score``/``lexical_score`` to interpret
     lexical-only matches.
     """
+    tenant_id = _validate_tenant_id(tenant_id, operation="search")
     query = query.strip()
     if not query:
         raise PolicyRAGError("A non-empty policy query is required.")
@@ -461,13 +821,74 @@ async def search_policy(
         )).all()
         lexical = _lexical_candidates(lexical_rows, query=query, limit=lexical_limit)
 
-    results = _fused_policy_results(semantic=semantic, lexical=lexical, limit=bounded_limit)
-    logger.info(
-        "Policy search for tenant %s returned %d result(s) (semantic=%d lexical=%d lexical_limit=%d)",
-        redact_text(tenant_id),
-        len(results),
-        len(semantic),
-        len(lexical),
-        lexical_limit,
+    semantic = _filter_candidates(
+        semantic,
+        tenant_id=tenant_id,
+        min_score=settings.policy_min_semantic_score,
     )
+    lexical = _filter_candidates(
+        lexical,
+        tenant_id=tenant_id,
+        min_score=settings.policy_min_lexical_score,
+    )
+    results = _fused_policy_results(
+        semantic=semantic,
+        lexical=lexical,
+        limit=bounded_limit,
+        tenant_id=tenant_id,
+    )
+    if results:
+        logger.info(
+            "Policy search for tenant %s returned %d result(s) (semantic=%d lexical=%d lexical_limit=%d)",
+            redact_text(tenant_id),
+            len(results),
+            len(semantic),
+            len(lexical),
+            lexical_limit,
+        )
+    else:
+        logger.info(
+            "Policy search for tenant %s returned insufficient evidence (semantic=%d lexical=%d)",
+            redact_text(tenant_id),
+            len(semantic),
+            len(lexical),
+        )
     return results
+
+
+async def retrieve_policy_evidence(
+    session: "AsyncSession",
+    *,
+    tenant_id: str,
+    query: str,
+    limit: int = 4,
+) -> PolicyEvidenceContext:
+    """Controlled tenant-scoped retrieval capability for LangGraph nodes.
+
+    Accepts explicit inputs and returns evidence-backed records only. When no
+    chunk meets the relevance threshold, the result is explicitly marked as
+    insufficient instead of producing a low-confidence or synthesized answer.
+    """
+    normalized_tenant = _validate_tenant_id(tenant_id, operation="retrieval")
+    normalized_query = query.strip()
+    if not normalized_query:
+        raise PolicyRAGError("A non-empty policy query is required.")
+    evidence = await search_policy(
+        session,
+        tenant_id=normalized_tenant,
+        query=normalized_query,
+        limit=limit,
+    )
+    citations = [
+        item["citation"]
+        for item in evidence
+        if isinstance(item.get("citation"), str) and item["citation"].strip()
+    ]
+    return PolicyEvidenceContext(
+        tenant_id=normalized_tenant,
+        query=normalized_query,
+        evidence=evidence,
+        insufficient_evidence=not evidence,
+        status="sufficient" if evidence else "insufficient_evidence",
+        citations=citations,
+    )

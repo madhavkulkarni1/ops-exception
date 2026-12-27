@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     graph_recursion_limit: int = 12
     policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
     policy_embedding_dimensions: int = 384
+    # Relevance thresholds keep low-confidence matches out of evidence bundles.
+    policy_min_semantic_score: float = 0.35
+    policy_min_lexical_score: float = 0.01
 
     # Optional local advisory investigation model (e.g. Ollama OpenAI-compatible
     # endpoint). No provider is configured by default, so the deterministic

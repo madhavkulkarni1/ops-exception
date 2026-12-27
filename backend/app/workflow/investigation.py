@@ -92,6 +92,15 @@ def _clean_list(value: Any) -> list[str]:
     return [_clean_text(item, max_chars=300) for item in value if _clean_text(item)][:_MAX_ITEMS]
 
 
+def _valid_policy_evidence(item: Any) -> bool:
+    if not isinstance(item, dict):
+        return False
+    return all(
+        isinstance(item.get(field), str) and bool(item[field].strip())
+        for field in ("citation", "document_id", "chunk_id", "content")
+    )
+
+
 def build_investigation_prompt(request: InvestigationRequest) -> str:
     """Build a JSON-grounded prompt that marks all retrieved content as untrusted."""
     state = request.state
@@ -103,7 +112,7 @@ def build_investigation_prompt(request: InvestigationRequest) -> str:
     allowed_citations = [
         item["citation"]
         for item in request.policy_evidence
-        if isinstance(item, dict) and item.get("citation")
+        if _valid_policy_evidence(item)
     ]
     payload = {
         "allowed_evidence_ids": allowed_evidence,
@@ -164,7 +173,7 @@ def build_investigation_prompt(request: InvestigationRequest) -> str:
                 "content": _clean_text(item.get("content"), max_chars=1500),
             }
             for item in request.policy_evidence[:10]
-            if isinstance(item, dict)
+            if _valid_policy_evidence(item)
         ],
     }
     return json.dumps(payload, ensure_ascii=False, default=str)
@@ -217,7 +226,7 @@ def parse_investigation_response(raw: str, request: InvestigationRequest, *, mod
     allowed_policies = {
         str(item["citation"]): _clean_text(item.get("content"), max_chars=4000)
         for item in request.policy_evidence
-        if isinstance(item, dict) and item.get("citation")
+        if _valid_policy_evidence(item)
     }
 
     validated_evidence: list[dict[str, str]] = []

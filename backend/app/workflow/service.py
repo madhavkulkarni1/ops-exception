@@ -139,6 +139,10 @@ async def run_invoice_guardrails(
     )
 
     policy_evidence: list[dict] = []
+    policy_retrieval_status = (
+        "not_applicable" if not policy_res.reason_codes else "insufficient_evidence"
+    )
+    policy_retrieval_error: str | None = None
     if policy_res.reason_codes:
         topics = []
         if "amount_drift" in policy_res.reason_codes:
@@ -157,6 +161,9 @@ async def run_invoice_guardrails(
             policy_evidence = await search_policy(
                 session, tenant_id=tenant_id, query=query, limit=4
             )
+            policy_retrieval_status = (
+                "sufficient" if policy_evidence else "insufficient_evidence"
+            )
         except PolicyRAGError as exc:
             # Local model or vector-search failures must never bypass or block
             # deterministic guardrails, but they must be logged with actionable
@@ -174,6 +181,8 @@ async def run_invoice_guardrails(
                 redact_text(str(exc)),
             )
             policy_evidence = []
+            policy_retrieval_status = "unavailable"
+            policy_retrieval_error = redact_text(str(exc))[:300]
 
     initial_state: InvoiceWorkflowState = {
         "invoice_id": invoice.id,
@@ -188,6 +197,8 @@ async def run_invoice_guardrails(
         "injection_detected": policy_res.injection_detected,
         "investigation_summary": "",
         "policy_evidence": policy_evidence,
+        "policy_retrieval_status": policy_retrieval_status,
+        "policy_retrieval_error": policy_retrieval_error,
         "ai_evidence": ai_evidence,
         "hitl_decision": None,
         "reviewer_note": None,
