@@ -1,8 +1,8 @@
 import logging
 from collections.abc import AsyncGenerator
 
-from sqlalchemy import UniqueConstraint, inspect, text
-from sqlalchemy.engine import Connection
+from sqlalchemy import UniqueConstraint, event, inspect, text
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -59,11 +59,27 @@ def to_psycopg_conninfo(database_url: str) -> str:
 def build_engine(database_url: str | None = None) -> AsyncEngine:
     url = normalize_async_database_url(database_url or settings.database_url)
     if is_sqlite_url(url):
-        return create_async_engine(
+        import os
+
+        enable_fk = settings.sqlite_foreign_keys or os.getenv("SQLITE_FOREIGN_KEYS", "").lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        engine = create_async_engine(
             url,
             connect_args={"check_same_thread": False},
             echo=settings.database_echo,
         )
+        if enable_fk:
+            @event.listens_for(engine.sync_engine, "connect")
+            def _set_sqlite_foreign_keys(dbapi_connection, connection_record):
+                cursor = dbapi_connection.cursor()
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.close()
+
+        return engine
     return create_async_engine(
         url,
         pool_size=settings.database_pool_size,
@@ -76,6 +92,20 @@ def build_engine(database_url: str | None = None) -> AsyncEngine:
 
 
 engine: AsyncEngine = build_engine()
+
+import os as _os
+
+if _os.getenv("SQLITE_FOREIGN_KEYS", "").lower() in {"1", "true", "yes", "on"} or getattr(
+    settings, "sqlite_foreign_keys", False
+):
+    @event.listens_for(Engine, "connect")
+    def _enable_sqlite_foreign_keys_globally(dbapi_connection, connection_record):
+        module_name = getattr(dbapi_connection, "__class__", type(dbapi_connection)).__module__
+        if "sqlite" not in module_name.lower():
+            return
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
 SessionLocal: async_sessionmaker[AsyncSession] = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
@@ -140,12 +170,31 @@ def upgrade_sqlite_schema(connection: Connection) -> dict[str, list[str]]:
             if column.name in existing_columns or column.primary_key:
                 continue
             column_ddl = str(CreateColumn(column).compile(dialect=connection.dialect))
+            # SQLite cannot ALTER TABLE ADD COLUMN with a NOT NULL column that has
+            # no constant default, nor with a non-constant default such as
+            # CURRENT_TIMESTAMP. Add such columns as nullable first, then backfill
+            # existing rows so data is preserved.
+            needs_backfill = False
+            if "DEFAULT CURRENT_TIMESTAMP" in column_ddl:
+                column_ddl = column_ddl.replace(" DEFAULT CURRENT_TIMESTAMP", "")
+                needs_backfill = True
+            if "NOT NULL" in column_ddl and "DEFAULT" not in column_ddl:
+                column_ddl = column_ddl.replace(" NOT NULL", "")
+                needs_backfill = True
             connection.execute(
                 text(
                     f"ALTER TABLE {_quote_sqlite_identifier(table.name)} "
                     f"ADD COLUMN {column_ddl}"
                 )
             )
+            if needs_backfill and column.name == "updated_at":
+                connection.execute(
+                    text(
+                        f"UPDATE {_quote_sqlite_identifier(table.name)} "
+                        f"SET {_quote_sqlite_identifier(column.name)} = CURRENT_TIMESTAMP "
+                        f"WHERE {_quote_sqlite_identifier(column.name)} IS NULL"
+                    )
+                )
             existing_columns.add(column.name)
             report["added_columns"].append(f"{table.name}.{column.name}")
 

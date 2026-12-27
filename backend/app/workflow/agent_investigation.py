@@ -321,7 +321,6 @@ def run_evidence_stage(state: dict[str, Any]) -> dict:
     vendor_name = _clean(state.get("vendor_name"), max_chars=200)
     amount_str = _clean(state.get("amount_str"), max_chars=32)
     currency = _clean(state.get("currency"), max_chars=8)
-    po_number = state.get("po_number")
     bundle_invoice = bundle.get("invoice") if isinstance(bundle.get("invoice"), dict) else {}
     invoice_ref = _ref("invoice", invoice_id, f"Invoice {invoice_number}") if invoice_id else None
 

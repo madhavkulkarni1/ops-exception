@@ -52,9 +52,7 @@ async def sqlite_factory():
 def _relevance(item: dict, *, expected_sections: list[str], expected_phrase: str | None) -> bool:
     if item.get("section") not in expected_sections:
         return False
-    if expected_phrase and expected_phrase not in item.get("content", ""):
-        return False
-    return True
+    return not (expected_phrase and expected_phrase not in item.get("content", ""))
 
 
 @pytest.mark.asyncio

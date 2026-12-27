@@ -6,6 +6,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +37,8 @@ class Vendor(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "entity_code", name="uq_vendors_tenant_entity_code"),
         Index("ix_vendors_tenant_name", "tenant_id", "name"),
+        CheckConstraint("status IN ('pending_review', 'active', 'suspended')", name="ck_vendors_status"),
+        CheckConstraint("verification_status IN ('pending_review', 'verified', 'rejected')", name="ck_vendors_verification_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("vnd"))
@@ -56,6 +60,7 @@ class Vendor(Base):
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending_review")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class Distributor(Base):
@@ -65,6 +70,8 @@ class Distributor(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "entity_code", name="uq_distributors_tenant_entity_code"),
         Index("ix_distributors_tenant_name", "tenant_id", "name"),
+        CheckConstraint("status IN ('active', 'suspended')", name="ck_distributors_status"),
+        CheckConstraint("verification_status IN ('pending_review', 'verified', 'rejected')", name="ck_distributors_verification_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("dst"))
@@ -85,11 +92,15 @@ class Distributor(Base):
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class EntityDocument(Base):
     __tablename__ = "entity_documents"
-    __table_args__ = (Index("ix_entity_documents_entity", "tenant_id", "entity_type", "entity_id"),)
+    __table_args__ = (
+        Index("ix_entity_documents_entity", "tenant_id", "entity_type", "entity_id"),
+        CheckConstraint("verification_status IN ('pending_review', 'verified', 'rejected')", name="ck_entity_doc_verification_status"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("edoc"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -107,6 +118,22 @@ class EntityDocument(Base):
 
 
 class Product(Base):
+    """Global product catalogue shared across all tenants.
+
+    Design decision: Products are intentionally NOT tenant-specific.
+    They represent a shared master data catalogue (SKUs, descriptions,
+    unit prices). Tenant-specific pricing is handled at the line-item level
+    (unit_price on each PO/invoice/SO line). Making products tenant-specific
+    would duplicate the catalogue for every tenant without benefit.
+
+    Access control: All authenticated users can read products.
+    Only admin roles can create/modify products. Tenant isolation for
+    products is enforced at the line-item level (tenant_id on each line).
+    Cross-tenant product data leakage is not a concern because products
+    contain no tenant-specific data (no prices, no quantities, no
+    tenant-specific attributes).
+    """
+
     __tablename__ = "products"
     __table_args__ = (UniqueConstraint("sku", name="uq_products_sku"),)
 
@@ -124,6 +151,7 @@ class PurchaseOrder(Base):
         UniqueConstraint("tenant_id", "po_number", name="uq_po_tenant_number"),
         Index("ix_po_tenant_vendor", "tenant_id", "vendor_id"),
         Index("ix_po_tenant_entity", "tenant_id", "entity_id"),
+        CheckConstraint("status IN ('open', 'received', 'partially_received', 'closed', 'cancelled')", name="ck_po_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("po"))
@@ -141,6 +169,7 @@ class PurchaseOrder(Base):
     expected_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class PurchaseOrderLine(Base):
@@ -177,6 +206,7 @@ class GoodsReceipt(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "grn_number", name="uq_grn_tenant_number"),
         Index("ix_grn_tenant_po", "tenant_id", "po_id"),
+        CheckConstraint("status IN ('recorded', 'accepted', 'rejected')", name="ck_gr_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("grn"))
@@ -199,6 +229,7 @@ class GoodsReceiptLine(Base):
     __table_args__ = (
         UniqueConstraint("grn_id", "po_line_id", name="uq_grl_grn_po_line"),
         Index("ix_grl_tenant_sku", "tenant_id", "sku"),
+        Index("ix_grl_tenant_grn", "tenant_id", "grn_id"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("grl"))
@@ -246,6 +277,11 @@ class Invoice(Base):
         Index("ix_invoice_tenant_status", "tenant_id", "status"),
         Index("ix_invoice_entity_supplier_number", "tenant_id", "entity_id", "supplier_invoice_number"),
         Index("ix_invoice_tenant_bill", "tenant_id", "bill_number"),
+        CheckConstraint("status IN ('ingested', 'integrated', 'rejected', 'exception', 'pending_hitl', 'needs_info', 'approved', 'approved_for_payment')", name="ck_invoice_status"),
+        CheckConstraint("extraction_status IN ('not_applicable', 'extracted', 'failed')", name="ck_invoice_extraction_status"),
+        CheckConstraint("validation_status IN ('not_applicable', 'valid', 'invalid')", name="ck_invoice_validation_status"),
+        CheckConstraint("match_status IS NULL OR match_status IN ('matched', 'exception')", name="ck_invoice_match_status"),
+        CheckConstraint("review_status IS NULL OR review_status IN ('not_applicable', 'pending_correction')", name="ck_invoice_review_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("inv"))
@@ -258,6 +294,7 @@ class Invoice(Base):
     payload_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ingested")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
     # B2B supplier invoice registration fields (additive; legacy rows unaffected).
     bill_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -290,6 +327,7 @@ class InvoiceLine(Base):
     __table_args__ = (
         UniqueConstraint("invoice_id", "line_number", name="uq_invl_invoice_line_number"),
         Index("ix_invl_tenant_sku", "tenant_id", "sku"),
+        Index("ix_invl_tenant_invoice", "tenant_id", "invoice_id"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("invl"))
@@ -330,6 +368,7 @@ class SalesOrder(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "sales_order_number", name="uq_so_tenant_number"),
         Index("ix_so_tenant_distributor", "tenant_id", "distributor_id"),
+        CheckConstraint("status IN ('open', 'closed', 'cancelled')", name="ck_so_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("so"))
@@ -342,6 +381,7 @@ class SalesOrder(Base):
     order_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class SalesOrderLine(Base):
@@ -366,6 +406,7 @@ class Delivery(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "delivery_number", name="uq_del_tenant_number"),
         Index("ix_del_tenant_so", "tenant_id", "sales_order_id"),
+        CheckConstraint("status IN ('recorded', 'accepted', 'rejected')", name="ck_delivery_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("del"))
@@ -377,11 +418,15 @@ class Delivery(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="recorded")
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class DeliveryLine(Base):
     __tablename__ = "delivery_lines"
-    __table_args__ = (UniqueConstraint("delivery_id", "sales_order_line_id", name="uq_dl_delivery_so_line"),)
+    __table_args__ = (
+        UniqueConstraint("delivery_id", "sales_order_line_id", name="uq_dl_delivery_so_line"),
+        Index("ix_dl_tenant_delivery", "tenant_id", "delivery_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("dl"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -400,6 +445,7 @@ class CustomerInvoice(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "customer_invoice_number", name="uq_ci_tenant_number"),
         Index("ix_ci_tenant_distributor", "tenant_id", "distributor_id"),
+        CheckConstraint("status IN ('issued', 'paid', 'cancelled')", name="ck_ci_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cinv"))
@@ -416,11 +462,15 @@ class CustomerInvoice(Base):
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="issued")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class CustomerInvoiceLine(Base):
     __tablename__ = "customer_invoice_lines"
-    __table_args__ = (Index("ix_cil_tenant_sku", "tenant_id", "sku"),)
+    __table_args__ = (
+        Index("ix_cil_tenant_sku", "tenant_id", "sku"),
+        Index("ix_cil_tenant_invoice", "tenant_id", "customer_invoice_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("cil"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -436,7 +486,10 @@ class CustomerInvoiceLine(Base):
 
 class MatchingResult(Base):
     __tablename__ = "matching_results"
-    __table_args__ = (UniqueConstraint("invoice_id", name="uq_match_invoice"),)
+    __table_args__ = (
+        UniqueConstraint("invoice_id", name="uq_match_invoice"),
+        CheckConstraint("status IN ('matched', 'exception')", name="ck_match_result_status"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("mat"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -450,7 +503,11 @@ class MatchingResult(Base):
 
 class MatchingLine(Base):
     __tablename__ = "matching_lines"
-    __table_args__ = (UniqueConstraint("matching_result_id", "invoice_line_id", name="uq_matchl_result_line"),)
+    __table_args__ = (
+        UniqueConstraint("matching_result_id", "invoice_line_id", name="uq_matchl_result_line"),
+        Index("ix_mtl_tenant_result", "tenant_id", "matching_result_id"),
+        CheckConstraint("status IN ('matched', 'exception')", name="ck_match_line_status"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("mtl"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -474,6 +531,8 @@ class ExceptionRecord(Base):
         Index("ix_exc_tenant_status", "tenant_id", "status"),
         Index("ix_exc_tenant_type", "tenant_id", "exception_type"),
         Index("ix_exc_tenant_vendor", "tenant_id", "entity_id"),
+        Index("ix_exception_records_tenant_distributor", "tenant_id", "distributor_id"),
+        CheckConstraint("status IN ('open', 'in_progress', 'resolved', 'dismissed')", name="ck_exc_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("exc"))
@@ -483,6 +542,7 @@ class ExceptionRecord(Base):
     severity: Mapped[str] = mapped_column(String(16), nullable=False)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
     entity_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("vendors.id"), nullable=True)
+    distributor_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("distributors.id", ondelete="SET NULL", name="fk_exception_records_distributor_id_distributors"), nullable=True)
     po_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("purchase_orders.id"), nullable=True)
     grn_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("goods_receipts.id"), nullable=True)
     invoice_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("invoices.id"), nullable=True)
@@ -498,12 +558,15 @@ class ExceptionRecord(Base):
     resolved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class IngestionJob(Base):
     __tablename__ = "ingestion_jobs"
-    __table_args__ = (Index("ix_job_tenant_status", "tenant_id", "status"),)
+    __table_args__ = (
+        Index("ix_job_tenant_status", "tenant_id", "status"),
+        CheckConstraint("status IN ('queued', 'processing', 'completed', 'failed', 'done')", name="ck_job_status"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("job"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -515,12 +578,16 @@ class IngestionJob(Base):
     error_redacted: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class ApprovalTask(Base):
     __tablename__ = "approval_tasks"
-    __table_args__ = (Index("ix_approval_tenant_status", "tenant_id", "status"),)
+    __table_args__ = (
+        Index("ix_approval_tenant_status", "tenant_id", "status"),
+        Index("ix_approval_tenant_entity", "tenant_id", "entity_type", "entity_id"),
+        CheckConstraint("status IN ('pending', 'approved', 'rejected', 'info_requested')", name="ck_approval_status"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("apr"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -529,6 +596,7 @@ class ApprovalTask(Base):
     reason_code: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class IdempotencyKey(Base):
@@ -547,7 +615,10 @@ class IdempotencyKey(Base):
 
 class OutboxMessage(Base):
     __tablename__ = "outbox_messages"
-    __table_args__ = (Index("ix_outbox_tenant_status", "tenant_id", "status"),)
+    __table_args__ = (
+        Index("ix_outbox_tenant_status", "tenant_id", "status"),
+        CheckConstraint("status IN ('queued_demo', 'sent', 'failed')", name="ck_outbox_status"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("out"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -556,6 +627,7 @@ class OutboxMessage(Base):
     body_redacted: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued_demo")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class AuditEvent(Base):
@@ -654,6 +726,7 @@ class PolicyDocument(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "sha256", name="uq_policy_doc_tenant_sha256"),
         Index("ix_policy_doc_tenant_status", "tenant_id", "status"),
+        CheckConstraint("status IN ('processing', 'indexed', 'failed')", name="ck_policy_doc_status"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("pdoc"))
@@ -665,6 +738,7 @@ class PolicyDocument(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="processing")
     uploaded_by: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class PolicyChunk(Base):

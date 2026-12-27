@@ -7,7 +7,6 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import delete, func, select, text
@@ -140,7 +139,7 @@ async def test_reingest_changed_content_replaces_chunks_atomically(
             select(PolicyChunk).where(PolicyChunk.document_id == first_id)
         )).all()
         assert len(chunks) == second.chunk_count
-        assert set(chunk.id for chunk in chunks).isdisjoint(first_chunk_ids)
+        assert {chunk.id for chunk in chunks}.isdisjoint(first_chunk_ids)
         assert all("Purchase Order Variance" not in chunk.content for chunk in chunks)
         assert any("Travel and Expense Policy" in chunk.content for chunk in chunks)
 
@@ -673,10 +672,10 @@ async def test_postgres_pgvector_lexical_reingest_and_rollback(
                     session,
                     version="3.0",
                     content=(
-                        "Section 1. Emergency Purchases\n"
-                        "Emergency purchases need Finance Controller approval "
-                        "and a documented justification before release.\n"
-                    ).encode("utf-8"),
+                        b"Section 1. Emergency Purchases\n"
+                        b"Emergency purchases need Finance Controller approval "
+                        b"and a documented justification before release.\n"
+                    ),
                 )
             session.expire_all()
             document = await session.get(PolicyDocument, document_id)

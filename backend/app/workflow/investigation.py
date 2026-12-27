@@ -265,7 +265,7 @@ def parse_investigation_response(raw: str, request: InvestigationRequest, *, mod
         _reject_injected(detail)
         validated_evidence.append(
             {
-                "source_type": claimed_type or sorted(allowed_types)[0],
+                "source_type": claimed_type or min(allowed_types),
                 "source_id": source_id,
                 "detail": detail,
                 "origin": "model_advisory",

@@ -7,7 +7,8 @@ incompatible score scales (e.g. cosine similarity and BM25).
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 
 def rrf_fuse_rankings(
@@ -51,7 +52,7 @@ def rrf_fuse_rankings(
                 raise ValueError(f"Ranking item in {source!r} is missing 'score'.")
             document = item["document"]
             if not isinstance(document, Mapping):
-                raise ValueError(f"Ranking item in {source!r} has a non-mapping document.")
+                raise TypeError(f"Ranking item in {source!r} has a non-mapping document.")
             if id_field not in document:
                 raise ValueError(f"Ranking item in {source!r} document is missing {id_field!r}.")
             item_id = document[id_field]

@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-
 logger = logging.getLogger("opsexception.policy.extraction")
 
 
@@ -97,6 +96,8 @@ def _pdf_page_has_nontext_content(page: Any) -> bool:
     unreadable page must never be treated as blank, so callers preserve it and
     may attempt OCR instead of silently dropping its content.
     """
+    from pypdf.errors import PyPdfError
+
     try:
         resources = page.get("/Resources")
         if resources is None:
@@ -171,7 +172,7 @@ def _pdf_page_has_nontext_content(page: Any) -> bool:
             if re.search(rb"(?:^|\s)BI\s+/[A-Za-z0-9]+\s", data):
                 return True
         return False
-    except Exception:
+    except (PyPdfError, OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RuntimeError):
         return True
 
 
@@ -184,7 +185,8 @@ def _ocr_pdf_bytes_page(content: bytes, page_number: int) -> tuple[str, str | No
         import pymupdf  # type: ignore
         import pytesseract  # type: ignore
         from PIL import Image  # type: ignore
-    except Exception as exc:
+        from pytesseract import TesseractError, TesseractNotFoundError  # type: ignore
+    except ImportError as exc:
         return "", f"OCR unavailable: {exc.__class__.__name__}"
 
     try:
@@ -194,7 +196,7 @@ def _ocr_pdf_bytes_page(content: bytes, page_number: int) -> tuple[str, str | No
             image = Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples)
             text = pytesseract.image_to_string(image, lang="eng").strip()
             return _normalize_text(text), None
-    except Exception as exc:
+    except (TesseractError, TesseractNotFoundError, RuntimeError, ValueError, OSError, IndexError) as exc:
         return "", f"OCR failed: {exc.__class__.__name__}: {exc}"
 
 
@@ -383,9 +385,11 @@ def _docx_table_to_text(table: ET.Element) -> str:
 
 def extract_docx_document(filename: str, content: bytes) -> ExtractionResult:
     try:
-        with zipfile.ZipFile(BytesIO(content)) as zf:
-            with zf.open("word/document.xml") as fh:
-                xml = fh.read()
+        with (
+            zipfile.ZipFile(BytesIO(content)) as zf,
+            zf.open("word/document.xml") as fh,
+        ):
+            xml = fh.read()
     except Exception as exc:
         raise PolicyExtractionError("The uploaded DOCX could not be read.") from exc
 

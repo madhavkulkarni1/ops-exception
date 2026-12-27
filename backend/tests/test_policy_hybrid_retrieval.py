@@ -4,15 +4,13 @@ import sys
 import types
 from types import SimpleNamespace
 
-import pytest
-
 # Import-isolation for minimal local envs only: app.policy.rag imports ORM
 # models at module import time. In the supported CI/dev env the real models are
 # importable and must NOT be stubbed (stubbing would poison other tests).
 if "app.shared.models" not in sys.modules:
     try:
         import app.shared.models as _models  # noqa: F401
-    except Exception:
+    except ImportError:
         fake_models = types.ModuleType("app.shared.models")
 
         class _Fake:

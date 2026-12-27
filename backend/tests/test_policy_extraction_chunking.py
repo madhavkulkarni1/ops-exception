@@ -20,7 +20,7 @@ def _make_pdf(pages: list[str]) -> bytes:
 
     writer = PdfWriter()
     for text in pages:
-        page = writer.add_blank_page(width=300, height=300)
+        writer.add_blank_page(width=300, height=300)
         # pypdf can store text via annotations poorly; easier use reportlab if available.
         # Fallback: create a minimal PDF with text objects.
     buf = io.BytesIO()
@@ -32,7 +32,6 @@ def _make_text_pdf(pages: list[str]) -> bytes:
     # Minimal PDF with extractable text content.
     # Build simple pages using raw PDF syntax.
     objects: list[bytes] = []
-    font_obj_num = 3
     page_obj_nums = []
     content_obj_nums = []
     obj_num = 4
@@ -246,11 +245,11 @@ def _missing_ocr_dependencies() -> list[str]:
         if importlib.util.find_spec(module) is None:
             missing.append(module)
     if "pytesseract" not in missing:
-        try:
-            import pytesseract
+        import pytesseract
 
+        try:
             pytesseract.get_tesseract_version()
-        except Exception:
+        except (pytesseract.TesseractNotFoundError, pytesseract.TesseractError, OSError):
             missing.append("tesseract executable")
     return missing
 

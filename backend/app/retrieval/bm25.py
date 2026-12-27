@@ -10,17 +10,21 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 DEFAULT_BM25_K1 = 1.5
 DEFAULT_BM25_B = 0.75
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 STOPWORDS = frozenset(
-    """
-    a an and are as at be by can do does for from has have how in into is it its
-    may must of on or our should that the their them there these this to was were
-    what when where which who whom why will with would you your
-    """.split()
+    [
+        "a", "an", "and", "are", "as", "at", "be", "by", "can", "do",
+        "does", "for", "from", "has", "have", "how", "in", "into", "is",
+        "it", "its", "may", "must", "of", "on", "or", "our", "should",
+        "that", "the", "their", "them", "there", "these", "this", "to",
+        "was", "were", "what", "when", "where", "which", "who", "whom",
+        "why", "will", "with", "would", "you", "your",
+    ]
 )
 
 
@@ -67,7 +71,7 @@ def build_lexical_index(
             raise ValueError(f"Document at index {index} is missing {text_field!r}.")
         text = document[text_field]
         if not isinstance(text, str):
-            raise ValueError(f"Document at index {index} field {text_field!r} must be a string.")
+            raise TypeError(f"Document at index {index} field {text_field!r} must be a string.")
         terms = tokenize(text)
         tokenized.append(terms)
         total_terms += len(terms)

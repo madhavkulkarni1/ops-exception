@@ -3,10 +3,8 @@ import hashlib
 import json
 import logging
 import math
-import re
 from dataclasses import dataclass
 from functools import lru_cache
-from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, func, select, type_coerce

@@ -142,7 +142,6 @@ async def _seed_invoice(
             session.add(vendor)
             await session.flush()
             vendor_id = vendor.id
-        po_id = None
         if with_po and with_vendor:
             po = PurchaseOrder(
                 tenant_id=tenant_id,
@@ -154,7 +153,6 @@ async def _seed_invoice(
             )
             session.add(po)
             await session.flush()
-            po_id = po.id
         invoice = Invoice(
             tenant_id=tenant_id,
             invoice_number=f"INV-{suffix}",
