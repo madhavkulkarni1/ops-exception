@@ -194,7 +194,12 @@ def _missing_column_default(column) -> Any:
         "CURRENT_DATE",
         "CURRENT_TIME",
     }:
-        return _UNSUPPORTED
+        # Database-side time functions cannot be used as literal insert values
+        # during legacy data migration. Fall back to a concrete UTC timestamp so
+        # NOT NULL columns with CURRENT_TIMESTAMP defaults remain migratable.
+        if isinstance(column.type, DateTime):
+            return datetime.now(timezone.utc)
+        return None
     return _convert_value(column, parsed)
 
 

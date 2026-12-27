@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # create_all() is only used for local SQLite development. PostgreSQL schema
     # changes are managed by Alembic migrations.
     auto_create_schema: bool = True
+    # Enable SQLite PRAGMA foreign_keys=ON for connections built via build_engine.
+    # Defaults to False so production behavior is unchanged; tests set
+    # SQLITE_FOREIGN_KEYS=1 to enforce referential integrity.
+    sqlite_foreign_keys: bool = False
 
     default_tenant_id: str = "tenant_default"
     max_upload_bytes: int = 5 * 1024 * 1024
@@ -40,6 +44,9 @@ class Settings(BaseSettings):
     graph_recursion_limit: int = 12
     policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
     policy_embedding_dimensions: int = 384
+    # Relevance thresholds keep low-confidence matches out of evidence bundles.
+    policy_min_semantic_score: float = 0.35
+    policy_min_lexical_score: float = 0.01
 
     # Optional local advisory investigation model (e.g. Ollama OpenAI-compatible
     # endpoint). No provider is configured by default, so the deterministic

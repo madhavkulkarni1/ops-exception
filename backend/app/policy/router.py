@@ -113,6 +113,7 @@ async def search_policy_documents(
     return {
         "query": q,
         "results": results,
+        "insufficient_evidence": not results,
         "embedding_model": settings.policy_embedding_model,
         "embedding_dimensions": settings.policy_embedding_dimensions,
     }

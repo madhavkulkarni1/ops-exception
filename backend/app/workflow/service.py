@@ -1,8 +1,9 @@
 
+import json
 import logging
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.policy.engine import compute_bank_fingerprint, evaluate_invoice_policy
@@ -18,7 +19,21 @@ from app.shared.models import (
     Vendor,
     new_id,
 )
+from app.workflow.agent_investigation import (
+    build_investigation_snapshot,
+    build_policy_query,
+    run_compliance_stage,
+    run_context_stage,
+    run_evidence_stage,
+    run_human_review_stage,
+    run_policy_stage,
+    run_recommendation_stage,
+    run_risk_stage,
+    sanitize_snapshot_payload,
+    utc_now_iso,
+)
 from app.workflow.exceptions import (
+    _sanitize_ai_investigation,
     collect_invoice_evidence,
     sanitize_investigation_text,
 )
@@ -35,8 +50,114 @@ from app.workflow.investigation import (
 )
 
 _UNSET = object()
+_INVESTIGATION_SNAPSHOT_ACTION = "agent_investigation_completed"
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_investigation_model(
+    investigation_model: InvestigationModel | None | object,
+) -> InvestigationModel | None:
+    if investigation_model is _UNSET:
+        try:
+            return get_configured_investigation_model()
+        except InvestigationModelError as exc:
+            logger.warning("Investigation model configuration invalid: %s", redact_text(str(exc)))
+            return None
+    return investigation_model  # type: ignore[return-value]
+
+
+async def _next_investigation_version(
+    session: AsyncSession, *, tenant_id: str, invoice_id: str
+) -> int:
+    count = await session.scalar(
+        select(func.count())
+        .select_from(AuditEvent)
+        .where(
+            AuditEvent.tenant_id == tenant_id,
+            AuditEvent.entity_type == "invoice",
+            AuditEvent.entity_id == invoice_id,
+            AuditEvent.action == _INVESTIGATION_SNAPSHOT_ACTION,
+        )
+    )
+    return int(count or 0) + 1
+
+
+def _snapshot_text(snapshot: dict) -> str:
+    # Sanitize values before JSON encoding. Running text redaction over the
+    # encoded JSON can consume closing quotes and corrupt the stored document.
+    return json.dumps(
+        sanitize_snapshot_payload(snapshot), ensure_ascii=False, default=str
+    )
+
+
+async def _lock_invoice_for_version(
+    session: AsyncSession, *, tenant_id: str, invoice_id: str
+) -> None:
+    """Serialize version allocation for one invoice until the transaction commits."""
+    await session.execute(
+        select(Invoice.id)
+        .where(Invoice.id == invoice_id, Invoice.tenant_id == tenant_id)
+        .with_for_update()
+    )
+
+
+def _refresh_deterministic_state(
+    state: dict, *, invoice_status: str, task: ApprovalTask | None
+) -> dict:
+    """Rebuild deterministic stages with the authoritative post-guardrail status."""
+    refreshed = dict(state)
+    evidence = state.get("ai_evidence")
+    if isinstance(evidence, dict):
+        invoice = evidence.get("invoice")
+        if isinstance(invoice, dict):
+            refreshed["ai_evidence"] = {
+                **evidence,
+                "invoice": {**invoice, "status": invoice_status},
+            }
+    for stage in (
+        run_context_stage,
+        run_policy_stage,
+        run_evidence_stage,
+        run_compliance_stage,
+        run_risk_stage,
+        run_recommendation_stage,
+    ):
+        refreshed.update(stage(refreshed))
+    refreshed.update(run_human_review_stage(refreshed, task=task))
+    return refreshed
+
+
+def _add_stage_spans(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    correlation_id: str,
+    stages: list[dict],
+) -> None:
+    for stage in stages:
+        if not isinstance(stage, dict) or not stage.get("stage"):
+            continue
+        session.add(
+            TraceSpan(
+                tenant_id=tenant_id,
+                correlation_id=correlation_id,
+                span_name=f"workflow.{stage['stage']}",
+                status=str(stage.get("status") or "ok")[:32],
+                summary_redacted=redact_text(
+                    f"{stage.get('label') or stage['stage']}: {stage.get('summary') or ''}"
+                )[:2000],
+            )
+        )
+
+
+def _safe_ai_investigation(state: dict, *, task: ApprovalTask | None) -> dict | None:
+    if str(state.get("investigation_status") or "") != "ok":
+        return None
+    try:
+        return _sanitize_ai_investigation(state.get("ai_investigation"), state=state, task=task)
+    except (TypeError, ValueError, KeyError):
+        return None
 
 
 async def run_invoice_guardrails(
@@ -107,55 +228,41 @@ async def run_invoice_guardrails(
     cp = checkpointer if checkpointer is not None else get_checkpointer()
     use_async = checkpointer_is_async(cp)
 
-    model: InvestigationModel | None
-    if investigation_model is _UNSET:
-        try:
-            model = get_configured_investigation_model()
-        except InvestigationModelError as exc:
-            logger.warning("Investigation model configuration invalid: %s", redact_text(str(exc)))
-            model = None
-    else:
-        model = investigation_model  # type: ignore[assignment]
+    model = _resolve_investigation_model(investigation_model)
 
-    # Only gather tenant-scoped PO/vendor/exception evidence when a model is
-    # enabled, so deterministic-only runs keep their existing behavior.
+    # Gather tenant-scoped evidence for deterministic stages and optional model input.
     ai_evidence: dict | None = None
-    if model is not None:
-        try:
-            ai_evidence = await collect_invoice_evidence(
-                session, tenant_id=tenant_id, invoice_id=invoice.id
-            )
-        except Exception as exc:  # noqa: BLE001 - evidence failures must not block guardrails
-            logger.warning(
-                "Investigation evidence collection failed for tenant %s: %s; "
-                "continuing with deterministic investigation.",
-                redact_text(tenant_id),
-                redact_text(str(exc)),
-            )
-            model = None
+    try:
+        ai_evidence = await collect_invoice_evidence(
+            session, tenant_id=tenant_id, invoice_id=invoice.id
+        )
+    except Exception as exc:  # noqa: BLE001 - evidence failures must not block guardrails
+        logger.warning(
+            "Investigation evidence collection failed for tenant %s: %s; "
+            "continuing with deterministic investigation.",
+            redact_text(tenant_id),
+            redact_text(str(exc)),
+        )
+        ai_evidence = None
+        model = None
 
     graph = build_invoice_workflow(
         checkpointer=cp, async_mode=use_async, investigation_model=model
     )
 
     policy_evidence: list[dict] = []
+    policy_retrieval_status = (
+        "not_applicable" if not policy_res.reason_codes else "insufficient_evidence"
+    )
+    policy_retrieval_error: str | None = None
     if policy_res.reason_codes:
-        topics = []
-        if "amount_drift" in policy_res.reason_codes:
-            topics.append("purchase order amount variance thresholds and required approval authority")
-        if "duplicate_payload" in policy_res.reason_codes:
-            topics.append("duplicate invoice controls")
-        if "bank_change" in policy_res.reason_codes:
-            topics.append("vendor bank account change verification")
-        if not topics:
-            topics.append("invoice exception handling and approval authority")
-        query = (
-            "Accounts payable policy for " + "; ".join(topics) +
-            f". Triggered reason codes: {', '.join(policy_res.reason_codes)}."
-        )
+        query = build_policy_query(policy_res.reason_codes)
         try:
             policy_evidence = await search_policy(
                 session, tenant_id=tenant_id, query=query, limit=4
+            )
+            policy_retrieval_status = (
+                "sufficient" if policy_evidence else "insufficient_evidence"
             )
         except PolicyRAGError as exc:
             # Local model or vector-search failures must never bypass or block
@@ -174,7 +281,11 @@ async def run_invoice_guardrails(
                 redact_text(str(exc)),
             )
             policy_evidence = []
+            policy_retrieval_status = "unavailable"
+            policy_retrieval_error = sanitize_investigation_text(str(exc), max_chars=300)
 
+    investigation_run_id = new_id("invr")
+    investigation_started_at = utc_now_iso()
     initial_state: InvoiceWorkflowState = {
         "invoice_id": invoice.id,
         "invoice_number": invoice.invoice_number,
@@ -188,7 +299,15 @@ async def run_invoice_guardrails(
         "injection_detected": policy_res.injection_detected,
         "investigation_summary": "",
         "policy_evidence": policy_evidence,
+        "policy_retrieval_status": policy_retrieval_status,
+        "policy_retrieval_error": policy_retrieval_error,
         "ai_evidence": ai_evidence,
+        "investigation_run_id": investigation_run_id,
+        "investigation_started_at": investigation_started_at,
+        "investigation_mode": "evaluation",
+        "correlation_id": correlation_id,
+        "auto_approve_cap": str(settings.auto_approve_cap),
+        "amount_drift_tolerance_pct": str(settings.amount_drift_tolerance_pct),
         "hitl_decision": None,
         "reviewer_note": None,
         "final_status": invoice.status,
@@ -227,11 +346,12 @@ async def run_invoice_guardrails(
     investigation_detail = sanitize_investigation_text(investigation_detail, max_chars=2000)
 
     approval_task_id: str | None = None
+    approval_task: ApprovalTask | None = None
 
     if policy_res.requires_hitl:
         invoice.status = "pending_hitl"
 
-        task = ApprovalTask(
+        approval_task = ApprovalTask(
             tenant_id=tenant_id,
             entity_type="invoice",
             entity_id=invoice.id,
@@ -239,11 +359,51 @@ async def run_invoice_guardrails(
             status="pending",
         )
 
-        session.add(task)
+        session.add(approval_task)
         await session.flush()
-        approval_task_id = task.id
+        approval_task_id = approval_task.id
     else:
         invoice.status = result_state.get("final_status", "approved")
+
+    result_state = _refresh_deterministic_state(
+        result_state, invoice_status=invoice.status, task=approval_task
+    )
+    await _lock_invoice_for_version(session, tenant_id=tenant_id, invoice_id=invoice.id)
+    completed_at = utc_now_iso()
+    snapshot = build_investigation_snapshot(
+        result_state,
+        task=approval_task,
+        ai_investigation=_safe_ai_investigation(result_state, task=approval_task),
+        investigation_summary=sanitize_investigation_text(
+            result_state.get("investigation_summary") or "", max_chars=4000
+        ),
+        actor=actor,
+        started_at=investigation_started_at,
+        completed_at=completed_at,
+        run_id=investigation_run_id,
+        mode="evaluation",
+        version=await _next_investigation_version(
+            session, tenant_id=tenant_id, invoice_id=invoice.id
+        ),
+        correlation_id=correlation_id,
+        invoice_status=invoice.status,
+    )
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id,
+            actor=actor,
+            entity_type="invoice",
+            entity_id=invoice.id,
+            action=_INVESTIGATION_SNAPSHOT_ACTION,
+            detail_redacted=_snapshot_text(snapshot),
+        )
+    )
+    _add_stage_spans(
+        session,
+        tenant_id=tenant_id,
+        correlation_id=correlation_id,
+        stages=result_state.get("investigation_stages") or [],
+    )
 
     session.add(
         TraceSpan(
@@ -304,6 +464,207 @@ async def run_invoice_guardrails(
         "reason_codes": policy_res.reason_codes,
         "approval_task_id": approval_task_id,
     }
+
+
+async def rerun_exception_investigation(
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    actor: str,
+    invoice_id: str,
+    correlation_id: str,
+    checkpointer=None,
+    investigation_model: InvestigationModel | None | object = _UNSET,
+) -> dict:
+    """Run the bounded investigation on a separate thread without approval changes."""
+    invoice = await session.scalar(
+        select(Invoice).where(Invoice.id == invoice_id, Invoice.tenant_id == tenant_id)
+    )
+    if invoice is None:
+        raise ValueError("Invoice not found for tenant.")
+
+    latest_task = await session.scalar(
+        select(ApprovalTask)
+        .where(
+            ApprovalTask.tenant_id == tenant_id,
+            ApprovalTask.entity_type == "invoice",
+            ApprovalTask.entity_id == invoice.id,
+        )
+        .order_by(ApprovalTask.created_at.desc(), ApprovalTask.id.desc())
+        .limit(1)
+    )
+    reason_codes = [code for code in (latest_task.reason_code.split(",") if latest_task else []) if code]
+    if latest_task is None:
+        # Read-only fallback when no approval task exists yet.
+        po = None
+        if invoice.po_number:
+            po = await session.scalar(
+                select(PurchaseOrder).where(
+                    PurchaseOrder.tenant_id == tenant_id,
+                    PurchaseOrder.po_number == invoice.po_number,
+                )
+            )
+        vendor = None
+        if po is not None:
+            vendor = await session.scalar(
+                select(Vendor).where(Vendor.id == po.vendor_id, Vendor.tenant_id == tenant_id)
+            )
+        if vendor is None:
+            vendor = await session.scalar(
+                select(Vendor).where(
+                    Vendor.tenant_id == tenant_id,
+                    Vendor.name == invoice.vendor_name,
+                )
+            )
+        duplicate_count = len(
+            (
+                await session.scalars(
+                    select(Invoice).where(
+                        Invoice.tenant_id == tenant_id,
+                        Invoice.payload_hash == invoice.payload_hash,
+                        Invoice.id != invoice.id,
+                    )
+                )
+            ).all()
+        )
+        fallback = evaluate_invoice_policy(
+            invoice_amount=invoice.amount,
+            invoice_currency=invoice.currency,
+            po_number=invoice.po_number,
+            po_found=po is not None,
+            po_status=po.status if po else None,
+            po_authorized_amount=po.authorized_amount if po else None,
+            po_currency=po.currency if po else None,
+            vendor_known=vendor is not None,
+            vendor_bank_fingerprint=vendor.bank_fingerprint if vendor else None,
+            submitted_bank_fingerprint=None,
+            is_duplicate_payload=duplicate_count > 0,
+            raw_notes=None,
+        )
+        reason_codes = fallback.reason_codes
+
+    ai_evidence: dict | None = None
+    try:
+        ai_evidence = await collect_invoice_evidence(
+            session, tenant_id=tenant_id, invoice_id=invoice.id
+        )
+    except Exception as exc:  # noqa: BLE001 - investigation degrades explicitly
+        logger.warning(
+            "Rerun evidence collection failed for tenant %s: %s",
+            redact_text(tenant_id),
+            redact_text(str(exc)),
+        )
+
+    policy_evidence: list[dict] = []
+    policy_retrieval_status = "not_applicable" if not reason_codes else "insufficient_evidence"
+    policy_retrieval_error: str | None = None
+    if reason_codes:
+        query = build_policy_query(reason_codes)
+        try:
+            policy_evidence = await search_policy(
+                session, tenant_id=tenant_id, query=query, limit=4
+            )
+            policy_retrieval_status = "sufficient" if policy_evidence else "insufficient_evidence"
+        except PolicyRAGError as exc:
+            await session.rollback()
+            await session.refresh(invoice)
+            if latest_task is not None:
+                await session.refresh(latest_task)
+            policy_evidence = []
+            policy_retrieval_status = "unavailable"
+            policy_retrieval_error = sanitize_investigation_text(str(exc), max_chars=300)
+            logger.warning(
+                "Rerun policy retrieval unavailable for tenant %s, reasons %s: %s",
+                redact_text(tenant_id),
+                ",".join(reason_codes),
+                redact_text(str(exc)),
+            )
+
+    cp = checkpointer if checkpointer is not None else get_checkpointer()
+    use_async = checkpointer_is_async(cp)
+    model = _resolve_investigation_model(investigation_model)
+    run_id = new_id("invr")
+    started_at = utc_now_iso()
+    initial_state: InvoiceWorkflowState = {
+        "invoice_id": invoice.id,
+        "invoice_number": invoice.invoice_number,
+        "vendor_name": invoice.vendor_name,
+        "amount_str": str(invoice.amount),
+        "currency": invoice.currency,
+        "po_number": invoice.po_number,
+        "requires_hitl": bool(reason_codes),
+        "reason_codes": reason_codes,
+        "sanitized_notes": "",
+        "injection_detected": False,
+        "investigation_summary": "",
+        "policy_evidence": policy_evidence,
+        "policy_retrieval_status": policy_retrieval_status,
+        "policy_retrieval_error": policy_retrieval_error,
+        "ai_evidence": ai_evidence,
+        "investigation_run_id": run_id,
+        "investigation_started_at": started_at,
+        "investigation_mode": "rerun",
+        "correlation_id": correlation_id,
+        "auto_approve_cap": str(settings.auto_approve_cap),
+        "amount_drift_tolerance_pct": str(settings.amount_drift_tolerance_pct),
+        "hitl_decision": None,
+        "reviewer_note": None,
+        "final_status": invoice.status,
+    }
+    graph = build_invoice_workflow(
+        checkpointer=cp,
+        async_mode=use_async,
+        investigation_model=model,
+        include_hitl_interrupt=False,
+    )
+    config = {
+        "configurable": {
+            "thread_id": f"{tenant_id}:{invoice.id}:investigation:{run_id}"
+        },
+        "recursion_limit": settings.graph_recursion_limit,
+    }
+    if use_async:
+        result_state = await graph.ainvoke(initial_state, config=config)
+    else:
+        result_state = graph.invoke(initial_state, config=config)
+
+    await _lock_invoice_for_version(session, tenant_id=tenant_id, invoice_id=invoice.id)
+    snapshot = build_investigation_snapshot(
+        result_state,
+        task=latest_task,
+        ai_investigation=_safe_ai_investigation(result_state, task=latest_task),
+        investigation_summary=sanitize_investigation_text(
+            result_state.get("investigation_summary") or "", max_chars=4000
+        ),
+        actor=actor,
+        started_at=started_at,
+        completed_at=utc_now_iso(),
+        run_id=run_id,
+        mode="rerun",
+        version=await _next_investigation_version(
+            session, tenant_id=tenant_id, invoice_id=invoice.id
+        ),
+        correlation_id=correlation_id,
+        invoice_status=invoice.status,
+    )
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id,
+            actor=actor,
+            entity_type="invoice",
+            entity_id=invoice.id,
+            action=_INVESTIGATION_SNAPSHOT_ACTION,
+            detail_redacted=_snapshot_text(snapshot),
+        )
+    )
+    _add_stage_spans(
+        session,
+        tenant_id=tenant_id,
+        correlation_id=correlation_id,
+        stages=result_state.get("investigation_stages") or [],
+    )
+    await session.commit()
+    return snapshot
 
 
 async def resolve_hitl_approval(

@@ -1,4 +1,9 @@
-import type { AIInvestigation, InvestigationStatus, PolicyResultItem } from "@/lib/investigation";
+import type {
+  AIInvestigation,
+  InvestigationSnapshot,
+  InvestigationStatus,
+  PolicyResultItem,
+} from "@/lib/investigation";
 import type {
   VendorDocument,
   VendorFilterValues,
@@ -366,6 +371,9 @@ export interface ExceptionDetail {
   investigation_status: InvestigationStatus;
   ai_investigation: AIInvestigation | null;
   investigation_summary: string;
+  policy_retrieval_status?: string;
+  policy_retrieval_error?: string | null;
+  investigation?: InvestigationSnapshot | null;
 }
 
 export async function fetchExceptionQueue(params: ExceptionQueueParams = {}): Promise<ExceptionQueueResponse> {
@@ -386,6 +394,21 @@ export async function fetchExceptionQueue(params: ExceptionQueueParams = {}): Pr
 
 export async function fetchExceptionDetail(invoiceId: string): Promise<ExceptionDetail> {
   return apiFetch<ExceptionDetail>(`/v1/exceptions/${encodeURIComponent(invoiceId)}`);
+}
+
+export async function rerunExceptionInvestigation(
+  invoiceId: string
+): Promise<{ investigation: InvestigationSnapshot }> {
+  return apiFetch<{ investigation: InvestigationSnapshot }>(
+    `/v1/exceptions/${encodeURIComponent(invoiceId)}/investigations`,
+    { method: "POST", body: JSON.stringify({}) }
+  );
+}
+
+export async function fetchInvestigationHistory(
+  invoiceId: string
+): Promise<{ invoice_id: string; items: InvestigationSnapshot[]; review_events: { action: string; actor: string; detail: string; created_at: string }[] }> {
+  return apiFetch(`/v1/exceptions/${encodeURIComponent(invoiceId)}/investigations`);
 }
 
 export type VendorPayload = {

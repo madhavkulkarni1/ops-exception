@@ -1,0 +1,56 @@
+{
+  "k": 4,
+  "queries": [
+    {
+      "id": "variance_7pct",
+      "query": "What approval is required for a 7% purchase order amount variance?",
+      "expected_sections": ["5.1 Amount Variance Thresholds"],
+      "expected_phrase": "Above 5%–10%"
+    },
+    {
+      "id": "duplicate_invoice",
+      "query": "How are duplicate invoices handled and must payment stop?",
+      "expected_sections": ["6. Duplicate Invoice Policy"],
+      "expected_phrase": "An exact duplicate must not proceed to payment processing."
+    },
+    {
+      "id": "bank_change",
+      "query": "What controls apply to vendor bank account changes?",
+      "expected_sections": ["7.1 Bank Account Changes"],
+      "expected_phrase": "independently verify the request"
+    },
+    {
+      "id": "approval_authority",
+      "query": "What approval authority is required for financial exposure above 100000?",
+      "expected_sections": ["10. Approval Authority Matrix"],
+      "expected_phrase": "Above ₹1,00,000"
+    },
+    {
+      "id": "duplicate_sla",
+      "query": "What is the service level target for duplicate invoice exceptions?",
+      "expected_sections": ["11. Service Level Agreements"],
+      "expected_phrase": "4 business hours"
+    },
+    {
+      "id": "agent_governance",
+      "query": "Can the agent approve its own recommendations or release payments independently?",
+      "expected_sections": ["12. Agent Usage and AI Governance"],
+      "expected_phrase": "Approving its own recommendations"
+    },
+    {
+      "id": "escalation",
+      "query": "When must an exception be escalated?",
+      "expected_sections": ["14. Escalation Policy"],
+      "expected_phrase": "Supporting evidence is unavailable"
+    },
+    {
+      "id": "amendments",
+      "query": "How are policy amendments approved and versioned?",
+      "expected_sections": ["15. Policy Exceptions and Amendments"],
+      "expected_phrase": "unique version number"
+    }
+  ],
+  "empty_queries": [
+    "What is the weather forecast on Mars?"
+  ]
+}

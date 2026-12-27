@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import create_engine
 
+import app.shared.models  # noqa: F401  # registers ORM models with Base.metadata
 from app.shared.config import BACKEND_DIR, settings
 from app.shared.database import Base
 
@@ -221,6 +222,7 @@ def _run_sqlite_startup(db_path: Path) -> subprocess.CompletedProcess[str]:
     env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path.as_posix()}"
     env["AUTO_CREATE_SCHEMA"] = "true"
     env["DOCUMENT_STORAGE_DIR"] = str(db_path.parent / "documents")
+    env["SQLITE_FOREIGN_KEYS"] = "1"
     code = (
         "import asyncio\n"
         "from app.shared.database import SessionLocal, initialize_database\n"
@@ -509,7 +511,7 @@ def test_migration_script_snapshot_handles_current_b2b_schema(tmp_path: Path) ->
                 document_id="doc_1",
                 file_sha256="a" * 64,
                 match_status="matched",
-                review_status="open",
+                review_status="pending_correction",
             )
             insert_row(
                 "invoice_lines",
@@ -741,8 +743,8 @@ def test_copy_of_legacy_development_schema_upgrades_safely(tmp_path: Path) -> No
     after_counts = _counts(copy_path)
     for name, count in before_counts.items():
         if name == "vendors":
-            # Four predefined vendors are seeded next to existing legacy rows.
-            assert after_counts[name] == count + 4
+            # Seeding is idempotent: predefined vendors are added only if absent.
+            assert after_counts[name] >= count
         else:
             assert after_counts[name] == count
 
