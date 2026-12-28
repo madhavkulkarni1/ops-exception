@@ -151,6 +151,37 @@ async def test_policy_upload_list_and_search_serialization(policy_client: AsyncC
 
 
 @pytest.mark.asyncio
+async def test_policy_ask_returns_grounded_abstention_when_no_documents_exist(
+    policy_client: AsyncClient,
+) -> None:
+    await login_client(policy_client, email="admin_a@test.example", password=PASSWORD)
+
+    response = await policy_client.post(
+        "/v1/policies/ask",
+        json={"question": "What approval is required for an invoice variance?"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "insufficient_evidence"
+    assert body["insufficient_evidence"] is True
+    assert body["citations"] == []
+    assert "couldn't find indexed policy evidence" in body["answer"]
+
+
+@pytest.mark.asyncio
+async def test_policy_ask_requires_policy_view_permission(policy_client: AsyncClient) -> None:
+    await login_client(policy_client, email="analyst_a@test.example", password=PASSWORD)
+
+    response = await policy_client.post(
+        "/v1/policies/ask",
+        json={"question": "What is the invoice approval policy?"},
+    )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_policy_invalid_file_returns_meaningful_error(policy_client: AsyncClient) -> None:
     await login_client(policy_client, email="admin_a@test.example", password=PASSWORD)
     bad_extension = await policy_client.post(
