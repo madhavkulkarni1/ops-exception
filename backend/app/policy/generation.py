@@ -96,7 +96,7 @@ def _parse_answer(raw: str, evidence: list[dict[str, Any]], model_name: str) -> 
     if any(item not in allowed for item in selected):
         raise PolicyGenerationError("The answer model referenced evidence that was not retrieved.")
     if insufficient:
-        if selected or re.search(r"\\[E\\d+\\]", answer):
+        if selected or re.search(r"\[E\d+\]", answer):
             raise PolicyGenerationError("An insufficient-evidence answer cannot cite policy passages.")
         return {
             "answer": answer.strip(),
