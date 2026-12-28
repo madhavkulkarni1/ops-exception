@@ -71,7 +71,7 @@ def test_no_evidence_returns_abstention_without_model_configuration(monkeypatch)
 def test_generation_calls_configured_chat_endpoint_with_bearer_token(monkeypatch) -> None:
     monkeypatch.setattr(settings, "investigation_model_provider", "local_http")
     monkeypatch.setattr(settings, "investigation_model_base_url", "https://llm.example/v1/chat/completions")
-    monkeypatch.setattr(settings, "investigation_model_name", "test-chat-model")
+    monkeypatch.setattr(settings, "investigation_model_name", "qwen3.5:4b-fast")
     monkeypatch.setattr(settings, "investigation_model_api_key", SecretStr("test-secret"))
 
     class FakeResponse:
@@ -104,7 +104,7 @@ def test_generation_calls_configured_chat_endpoint_with_bearer_token(monkeypatch
     result = generate_policy_answer("What is the approval rule?", _evidence())
 
     assert result["status"] == "answered"
-    assert result["model"] == "test-chat-model"
+    assert result["model"] == "qwen3.5:4b-fast"
     assert result["citations"][0]["chunk_id"] == "pch_1"
 
 
