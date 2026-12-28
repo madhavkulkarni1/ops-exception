@@ -349,6 +349,7 @@ class LocalHttpInvestigationModel:
                     {"role": "user", "content": build_investigation_prompt(request)},
                 ],
                 "temperature": 0,
+                "reasoning_effort": "none",
                 "stream": False,
             }
         ).encode("utf-8")
