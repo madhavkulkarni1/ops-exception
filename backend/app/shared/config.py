@@ -42,8 +42,12 @@ class Settings(BaseSettings):
     amount_drift_tolerance_pct: Decimal = Decimal("5.00")
     bank_fingerprint_salt: str = "ops_exception_dev_salt"
     graph_recursion_limit: int = 12
+    policy_embedding_provider: str = "fastembed"
     policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
     policy_embedding_dimensions: int = 384
+    policy_embedding_base_url: str | None = None
+    policy_embedding_api_key: SecretStr | None = None
+    policy_embedding_timeout_seconds: float = 90.0
     # Relevance thresholds keep low-confidence matches out of evidence bundles.
     policy_min_semantic_score: float = 0.35
     policy_min_lexical_score: float = 0.01
@@ -92,6 +96,8 @@ class Settings(BaseSettings):
         "investigation_model_base_url",
         "investigation_model_name",
         "investigation_model_api_key",
+        "policy_embedding_base_url",
+        "policy_embedding_api_key",
         mode="before",
     )
     @classmethod
