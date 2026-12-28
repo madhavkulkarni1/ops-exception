@@ -288,9 +288,12 @@ async def ingest_policy(
         existing_chunks = await _stored_chunk_count(
             session, tenant_id=tenant_id, document_id=existing_by_hash.id
         )
-        if existing_by_hash.status == "indexed" and existing_chunks > 0:
-            if reindex_document_id != existing_by_hash.id:
-                raise PolicyRAGError("This exact policy document has already been uploaded.")
+        if (
+            existing_by_hash.status == "indexed"
+            and existing_chunks > 0
+            and reindex_document_id != existing_by_hash.id
+        ):
+            raise PolicyRAGError("This exact policy document has already been uploaded.")
         # Recover an incomplete document or explicitly requested re-index.
         reingest_doc = existing_by_hash
     else:
