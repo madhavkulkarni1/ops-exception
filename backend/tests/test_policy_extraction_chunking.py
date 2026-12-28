@@ -389,9 +389,9 @@ def test_docx_vertical_merge_continuation_preserves_columns() -> None:
     result = extract_policy_document("policy.docx", docx)
     table_page = next(p for p in result.pages if p.extraction_method == "docx_table")
     assert table_page.text.splitlines() == [
-        "Category | Item",
-        "Category | Policy A",
-        "Category | Policy B",
+        "Table columns: Category | Item",
+        "Table row 1: Category: Category; Item: Policy A",
+        "Table row 2: Category: Category; Item: Policy B",
     ]
 
 
@@ -421,10 +421,10 @@ def test_docx_vertical_merge_suppresses_continuation_text_with_anchor() -> None:
     result = extract_policy_document("policy.docx", docx)
     table_page = next(p for p in result.pages if p.extraction_method == "docx_table")
     assert table_page.text.splitlines() == [
-        "Category | Item",
-        "Category | Policy A",
-        "Plain | Policy B",
-        "No active anchor | Policy C",
+        "Table columns: Category | Item",
+        "Table row 1: Category: Category; Item: Policy A",
+        "Table row 2: Category: Plain; Item: Policy B",
+        "Table row 3: Category: No active anchor; Item: Policy C",
     ]
 
 
@@ -441,7 +441,9 @@ def test_docx_vertical_merge_missing_continuation_keeps_text_in_place() -> None:
     )
     result = extract_policy_document("policy.docx", docx)
     table_page = next(p for p in result.pages if p.extraction_method == "docx_table")
-    assert table_page.text.splitlines() == ["Orphan value | Second column"]
+    assert table_page.text.splitlines() == [
+        "Table columns: Orphan value | Second column"
+    ]
 
 
 def test_docx_vertical_merge_malformed_metadata_is_conservative() -> None:
@@ -470,10 +472,10 @@ def test_docx_vertical_merge_malformed_metadata_is_conservative() -> None:
     result = extract_policy_document("policy.docx", docx)
     table_page = next(p for p in result.pages if p.extraction_method == "docx_table")
     assert table_page.text.splitlines() == [
-        "Broken metadata | Value",
-        "Wide | Tail",
-        "Span mismatch | Other",
-        "Bad span | After",
+        "Table columns: Broken metadata | Value",
+        "Table row 1: Broken metadata: Wide; Value: Tail",
+        "Table row 2: Broken metadata: Span mismatch; Value: Other",
+        "Table row 3: Broken metadata: Bad span; Value: After",
     ]
 
 
@@ -773,7 +775,28 @@ def test_extract_docx_preserves_adjacent_identical_cells_and_column_positions() 
     )
     result = extract_policy_document("repeat.docx", docx)
     table = next(p.text for p in result.pages if p.extraction_method == "docx_table")
-    assert table == "Yes | Yes | No | Yes\nA | A | B | A"
+    assert table == (
+        "Table columns: Yes | Yes | No | Yes\n"
+        "Table row 1: Yes: A; Yes: A; No: B; Yes: A"
+    )
+
+
+def test_docx_table_rows_repeat_header_labels_for_retrieval() -> None:
+    docx = _make_docx(
+        paragraphs=[("Normal", "Leave entitlement details are listed below in the policy table.")],
+        table_rows=[
+            ["Leave Type", "Proposed Annual Entitlement (Assumption)", "Carry-Forward"],
+            ["Privilege / Earned Leave (PL)", "15 days / year", "Up to 5 days"],
+            ["Casual Leave (CL)", "6 days / year", "Lapses at year-end"],
+            ["Sick / Medical Leave (SL)", "8 days / year", "Subject to review"],
+        ],
+    )
+    result = extract_policy_document("leave.docx", docx)
+    table = next(p.text for p in result.pages if p.extraction_method == "docx_table")
+    assert "Proposed Annual Entitlement (Assumption): 15 days / year" in table
+    assert "Leave Type: Privilege / Earned Leave (PL)" in table
+    assert "Proposed Annual Entitlement (Assumption): 6 days / year" in table
+    assert "Proposed Annual Entitlement (Assumption): 8 days / year" in table
 
 
 def test_docx_unnumbered_heading_styles_drive_chunk_sections() -> None:
