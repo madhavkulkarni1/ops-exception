@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     investigation_model_provider: str | None = None
     investigation_model_base_url: str | None = None
     investigation_model_name: str | None = None
+    investigation_model_api_key: SecretStr | None = None
     investigation_timeout_seconds: float = 10.0
 
     # B2B procurement, document storage, three-way matching and monitoring.
