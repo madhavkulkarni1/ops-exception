@@ -9,18 +9,38 @@ import {
   resolveApprovalTask, updateUserRole,
 } from "@/lib/api/api";
 import VendorManagement from "@/components/VendorManagement";
+import PolicyManagement from "@/components/PolicyManagement";
+import ProcurementManagement from "@/components/ProcurementManagement";
+import InvestigationHistory from "@/components/InvestigationHistory";
+import ProductManagement from "@/components/ProductManagement";
+import DistributorManagement from "@/components/DistributorManagement";
+import GoodsReceiptsManagement from "@/components/GoodsReceiptsManagement";
+import SalesOrdersManagement from "@/components/SalesOrdersManagement";
+import DeliveriesManagement from "@/components/DeliveriesManagement";
+import CustomerInvoicesManagement from "@/components/CustomerInvoicesManagement";
+import B2BExceptionsManagement from "@/components/B2BExceptionsManagement";
+import DashboardManagement from "@/components/DashboardManagement";
 import { buildInvestigationView, statusLabel, type AIPolicyCitation } from "@/lib/investigation";
 
-type Tab = "overview" | "invoices" | "vendors" | "exceptions" | "approvals" | "audit" | "intake" | "users";
-const tabs: { id: Tab; label: string; mark: string; permission?: string }[] = [
-  { id: "overview", label: "Overview", mark: "◫" },
-  { id: "invoices", label: "Invoices", mark: "▤" },
-  { id: "vendors", label: "Vendors", mark: "◈", permission: "b2b:view" },
-  { id: "exceptions", label: "Exceptions", mark: "⚑" },
-  { id: "approvals", label: "Approvals", mark: "✓", permission: "approvals:view" },
-  { id: "audit", label: "Audit & traces", mark: "◎", permission: "audit:view" },
-  { id: "intake", label: "Invoice intake", mark: "+", permission: "invoices:ingest" },
-  { id: "users", label: "Users", mark: "◉", permission: "users:manage" },
+type Tab = "overview" | "intake" | "invoices" | "exceptions" | "approvals" | "audit" | "vendors" | "procurement" | "goodsReceipts" | "distributors" | "products" | "salesOrders" | "deliveries" | "customerInvoices" | "b2bExceptions" | "policy" | "investigationHistory" | "dashboard" | "users";
+const tabs: { id: Tab; label: string; mark: string; permission?: string; section?: string }[] = [
+  { id: "overview", label: "Overview", mark: "◫", section: "OPERATIONS" },
+  { id: "intake", label: "Invoice intake", mark: "+", permission: "invoices:ingest", section: "OPERATIONS" },
+  { id: "invoices", label: "Invoices", mark: "▤", section: "OPERATIONS" },
+  { id: "exceptions", label: "Exceptions", mark: "⚑", section: "OPERATIONS" },
+  { id: "approvals", label: "Approvals", mark: "✓", permission: "approvals:view", section: "OPERATIONS" },
+  { id: "audit", label: "Audit & traces", mark: "◎", permission: "audit:view", section: "OPERATIONS" },
+  { id: "procurement", label: "Procurement", mark: "P", permission: "b2b:view", section: "PROCUREMENT" },
+  { id: "goodsReceipts", label: "Goods receipts", mark: "G", permission: "b2b:view", section: "PROCUREMENT" },
+  { id: "distributors", label: "Distributors", mark: "D", permission: "b2b:view", section: "DISTRIBUTION" },
+  { id: "products", label: "Products", mark: "R", permission: "b2b:view", section: "DISTRIBUTION" },
+  { id: "salesOrders", label: "Sales orders", mark: "O", permission: "b2b:view", section: "DISTRIBUTION" },
+  { id: "deliveries", label: "Deliveries", mark: "L", permission: "b2b:view", section: "DISTRIBUTION" },
+  { id: "customerInvoices", label: "Customer invoices", mark: "C", permission: "b2b:view", section: "DISTRIBUTION" },
+  { id: "b2bExceptions", label: "B2B exceptions", mark: "X", permission: "b2b:view", section: "DISTRIBUTION" },
+  { id: "policy", label: "Policy intelligence", mark: "§", permission: "policies:view", section: "INTELLIGENCE" },
+  { id: "dashboard", label: "Analytics", mark: "▣", permission: "b2b:view", section: "INTELLIGENCE" },
+  { id: "users", label: "Users", mark: "◉", permission: "users:manage", section: "INTELLIGENCE" },
 ];
 const roleList: Role[] = ["admin", "analyst", "approver", "auditor"];
 
@@ -424,7 +444,12 @@ export default function OpsConsolePage() {
       <div className="brand"><div className="brand-logo">AP</div><div><b>LedgerFlow</b><small>OPERATIONS PLATFORM</small></div></div>
       <div className="workspace-label">WORKSPACE</div>
       <nav className="side-nav" aria-label="Main navigation">
-        {visibleTabs.map(t => <button key={t.id} className={`nav-item ${tab === t.id ? "active" : ""}`} onClick={() => setTab(t.id)}><span className="nav-mark">{t.mark}</span>{t.label}{t.id === "approvals" && metrics.pending > 0 && <em>{metrics.pending}</em>}</button>)}
+        {Object.entries(visibleTabs.reduce((acc, t) => { const sec = t.section || "OTHER"; if (!acc[sec]) acc[sec] = []; acc[sec].push(t); return acc; }, {} as Record<string, typeof visibleTabs>)).map(([section, items]) => (
+          <div key={section} className="nav-section">
+            <div className="nav-section-label">{section}</div>
+            {items.map(t => <button key={t.id + t.label} className={`nav-item ${tab === t.id ? "active" : ""}`} onClick={() => setTab(t.id)}><span className="nav-mark">{t.mark}</span>{t.label}{t.id === "approvals" && metrics.pending > 0 && <em>{metrics.pending}</em>}</button>)}
+          </div>
+        ))}
       </nav>
       <div className="sidebar-bottom"><div className="connection-dot" /> API connection configured <small>FastAPI · signed session</small></div>
     </aside>
@@ -474,6 +499,46 @@ export default function OpsConsolePage() {
 
         {tab === "vendors" && user.permissions.includes("b2b:view") && (
           <VendorManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "policy" && user.permissions.includes("policies:view") && (
+          <PolicyManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "procurement" && user.permissions.includes("b2b:view") && (
+          <ProcurementManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "goodsReceipts" && user.permissions.includes("b2b:view") && (
+          <GoodsReceiptsManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "distributors" && user.permissions.includes("b2b:view") && (
+          <DistributorManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "products" && user.permissions.includes("b2b:view") && (
+          <ProductManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "salesOrders" && user.permissions.includes("b2b:view") && (
+          <SalesOrdersManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "deliveries" && user.permissions.includes("b2b:view") && (
+          <DeliveriesManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "customerInvoices" && user.permissions.includes("b2b:view") && (
+          <CustomerInvoicesManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "b2bExceptions" && user.permissions.includes("b2b:view") && (
+          <B2BExceptionsManagement user={user} onUnauthorized={handleUnauthorized} />
+        )}
+
+        {tab === "dashboard" && user.permissions.includes("b2b:view") && (
+          <DashboardManagement user={user} onUnauthorized={handleUnauthorized} />
         )}
 
         {tab === "exceptions" && <>
@@ -556,6 +621,7 @@ export default function OpsConsolePage() {
                     <p className="muted" style={{marginTop:"10px"}}>Auto-approve cap: {exceptionDetail.auto_approve_cap} {exceptionDetail.invoice.currency}. Amount drift tolerance: {exceptionDetail.amount_drift_tolerance_pct}%.</p>
                   </div>
                   <InvestigationSections detail={exceptionDetail} />
+                  {exceptionDetail && <InvestigationHistory invoiceId={exceptionDetail.invoice.id} user={user} onUnauthorized={handleUnauthorized} />}
                   <div className="detail-card"><h4>Sanitized notes</h4>
                     {exceptionDetail.notes_available ? (exceptionDetail.sanitized_notes ? <pre className="notes-block">{exceptionDetail.sanitized_notes}</pre> : <p className="muted">No notes were provided.</p>) : <p className="muted">Sanitized notes are unavailable for this record (checkpoint not found for this invoice/thread).</p>}
                   </div>

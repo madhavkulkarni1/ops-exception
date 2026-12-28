@@ -15,6 +15,29 @@ from app.policy.extraction import (
 )
 
 
+class _FakePage:
+    def __init__(self, text: str = "", err: Exception | None = None):
+        self._text = text
+        self._err = err
+
+    def extract_text(self):
+        if self._err:
+            raise self._err
+        return self._text
+
+
+class _FakePdfReader:
+    def __init__(self, pages: list[_FakePage], encrypted: bool = False, decrypt_ok: bool = False):
+        self.pages = pages
+        self.is_encrypted = encrypted
+        self._decrypt_ok = decrypt_ok
+
+    def decrypt(self, password: str):
+        return 1 if self._decrypt_ok else 0
+
+
+
+
 def _make_pdf(pages: list[str]) -> bytes:
     from pypdf import PdfWriter
 
@@ -173,6 +196,7 @@ def _make_docx(
     table_rows: list[list[str]] | None = None,
     *,
     table_xml: str | None = None,
+    custom_table_xml: str = "",
 ) -> bytes:
     body = []
     for style, text in paragraphs:
@@ -188,6 +212,8 @@ def _make_docx(
             )
             rows.append(f"<w:tr>{cells}</w:tr>")
         body.append(f"<w:tbl>{''.join(rows)}</w:tbl>")
+    if custom_table_xml:
+        body.append(custom_table_xml)
     doc = (
         "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>"
         "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>"
@@ -513,8 +539,15 @@ def test_pdf_blank_page_does_not_call_ocr(monkeypatch: pytest.MonkeyPatch) -> No
         raise AssertionError("OCR must not run for a genuinely blank page")
 
     monkeypatch.setattr("app.policy.extraction._ocr_pdf_bytes_page", fail_ocr)
-    with pytest.raises(PolicyExtractionError):
-        extract_policy_document("blank.pdf", _make_mixed_pdf([("", False)]))
+
+    with pytest.raises(
+        PolicyExtractionError,
+        match="too little extractable text",
+    ):
+        extract_policy_document(
+            "blank.pdf", _make_mixed_pdf([("", False)])
+        )
+
     result = extract_policy_document(
         "mixed.pdf",
         _make_mixed_pdf([
@@ -525,7 +558,7 @@ def test_pdf_blank_page_does_not_call_ocr(monkeypatch: pytest.MonkeyPatch) -> No
     assert calls == []
     assert [p.page_number for p in result.pages] == [1, 2]
     assert result.pages[0].text == ""
-    assert result.pages[0].extraction_method == "pdf_native"
+    assert result.pages[0].extraction_method == "pdf_blank"
     assert "Section 1" in result.pages[1].text
 
 
@@ -618,24 +651,29 @@ def test_pdf_ocr_failure_is_reported_not_silent(
         return ("", "OCR failed: RuntimeError: boom")
 
     monkeypatch.setattr("app.policy.extraction._ocr_pdf_bytes_page", failing_ocr)
-    with pytest.raises(PolicyExtractionError, match="OCR fallback was attempted"):
+
+    with pytest.raises(
+        PolicyExtractionError,
+        match="OCR fallback was attempted",
+    ):
         extract_policy_document("scan.pdf", _make_mixed_pdf([("", True)]))
 
-    with caplog.at_level("WARNING", logger="opsexception.policy.extraction"):
-        result = extract_policy_document(
-            "scan.pdf",
-            _make_mixed_pdf([
-                ("", True),
-                ("Section 2 Approval Limits. Amounts above five thousand need manager approval.", False),
-            ]),
-        )
+    with caplog.at_level("WARNING", logger="opsexception.policy.extraction"), pytest.raises(
+        PolicyExtractionError,
+        match="OCR fallback was attempted",
+    ):
+        extract_policy_document(
+                "scan.pdf",
+                _make_mixed_pdf([
+                    ("", True),
+                    (
+                        "Section 2 Approval Limits. Amounts above five thousand need manager approval.",
+                        False,
+                    ),
+                ]),
+            )
+
     assert calls == [1, 1]
-    assert result.pages[0].page_number == 1
-    assert result.pages[0].text == ""
-    assert result.pages[0].extraction_method == "pdf_native"
-    assert any("page 1" in error for error in result.metadata["ocr_errors"])
-    assert "Section 2" in result.pages[1].text
-    assert any("OCR fallback failed for PDF page 1" in record.getMessage() for record in caplog.records)
 
 
 def test_chunking_preserves_section_page_citations_and_order() -> None:
@@ -666,3 +704,89 @@ def test_chunking_size_overlap_and_stable_boundaries() -> None:
     # stable
     chunks2 = chunk_policy_document(result, max_chars=220, overlap_chars=40)
     assert [(c.chunk_index, c.section, c.content) for c in chunks] == [(c.chunk_index, c.section, c.content) for c in chunks2]
+
+
+def test_extract_pdf_ocr_unavailable_fails_safely(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = [_FakePage("")]
+    monkeypatch.setattr("pypdf.PdfReader", lambda _buf: _FakePdfReader(pages))
+    monkeypatch.setattr("app.policy.extraction._ocr_pdf_bytes_page", lambda content, page_number: ("", "OCR unavailable: MissingDep"))
+    with pytest.raises(PolicyExtractionError, match="PDF extraction incomplete.*page"):
+        extract_policy_document("scan.pdf", b"%PDF-fake")
+
+
+def test_extract_pdf_mixed_native_and_unreadable_scanned_page_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = [
+        _FakePage("Section 1 readable native page text with enough content for extraction and indexing."),
+        _FakePage(""),  # scanned/unreadable page
+        _FakePage("Section 3 readable native page text with enough content for extraction and indexing."),
+    ]
+    monkeypatch.setattr("pypdf.PdfReader", lambda _buf: _FakePdfReader(pages))
+    monkeypatch.setattr(
+        "app.policy.extraction._ocr_pdf_bytes_page",
+        lambda content, page_number: ("", "OCR unavailable: MissingDep"),
+    )
+    with pytest.raises(PolicyExtractionError) as exc:
+        extract_policy_document("mixed.pdf", b"%PDF-fake")
+    msg = str(exc.value)
+    assert "PDF extraction incomplete" in msg
+    assert "pages: 2" in msg
+    assert "Section 1" not in msg  # do not leak content
+
+
+def test_extract_pdf_mixed_native_and_ocr_failure_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    pages = [
+        _FakePage("Section 1 readable native page text with enough content for extraction and indexing."),
+        _FakePage(""),  # scanned page where OCR fails at runtime
+    ]
+    monkeypatch.setattr("pypdf.PdfReader", lambda _buf: _FakePdfReader(pages))
+    monkeypatch.setattr(
+        "app.policy.extraction._ocr_pdf_bytes_page",
+        lambda content, page_number: ("", "OCR failed: TesseractError: unable to read image"),
+    )
+    with pytest.raises(PolicyExtractionError) as exc:
+        extract_policy_document("mixed_ocr_fail.pdf", b"%PDF-fake")
+    assert "PDF extraction incomplete" in str(exc.value)
+    assert "pages: 2" in str(exc.value)
+
+
+def test_extract_pdf_ocr_page_limit_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.policy import extraction as ex
+
+    pages = [_FakePage("") for _ in range(ex._MAX_OCR_PAGES + 5)]
+    monkeypatch.setattr("pypdf.PdfReader", lambda _buf: _FakePdfReader(pages))
+    calls = {"n": 0}
+
+    def fake_ocr(content: bytes, page_number: int):
+        calls["n"] += 1
+        return ("", "OCR unavailable: MissingDep")
+
+    monkeypatch.setattr("app.policy.extraction._ocr_pdf_bytes_page", fake_ocr)
+    with pytest.raises(PolicyExtractionError, match="PDF extraction incomplete"):
+        extract_policy_document("scanned.pdf", b"%PDF-fake")
+    assert calls["n"] == ex._MAX_OCR_PAGES
+
+
+def test_extract_docx_preserves_adjacent_identical_cells_and_column_positions() -> None:
+    docx = _make_docx(
+        paragraphs=[("Normal", "This table contains adjacent identical cell values for fidelity testing.")],
+        table_rows=[["Yes", "Yes", "No", "Yes"], ["A", "A", "B", "A"]],
+    )
+    result = extract_policy_document("repeat.docx", docx)
+    table = next(p.text for p in result.pages if p.extraction_method == "docx_table")
+    assert table == "Yes | Yes | No | Yes\nA | A | B | A"
+
+
+def test_docx_unnumbered_heading_styles_drive_chunk_sections() -> None:
+    docx = _make_docx(paragraphs=[
+        ("Heading1", "Approval Rules"),
+        ("Normal", "Invoices exceeding five thousand require documented manager approval before payment release."),
+        ("Heading2", "Exception Escalation"),
+        ("Normal", "Unresolved exceptions must be escalated to the Finance Controller within two business days."),
+    ])
+    result = extract_policy_document("styled.docx", docx)
+    chunks = chunk_policy_document(result, max_chars=1800, overlap_chars=200)
+    assert len(chunks) == 2
+    assert [c.section for c in chunks] == ["Approval Rules", "Exception Escalation"]
+    assert "manager approval" in chunks[0].content
+    assert "Finance Controller" in chunks[1].content
+    assert [c.chunk_index for c in chunks] == [0, 1]

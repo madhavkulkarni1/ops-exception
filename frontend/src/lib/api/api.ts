@@ -178,7 +178,7 @@ async function tryRefresh(): Promise<boolean> {
   return refreshPromise;
 }
 
-async function apiFetch<T>(
+export async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
   retryOnUnauthorized = true
@@ -535,4 +535,268 @@ export async function downloadVendorDocument(vendorId: string, documentId: strin
     throw new ApiError(message, res.status);
   }
   return res.blob();
+}
+
+export interface PolicyDocumentItem {
+  id: string;
+  title: string;
+  version: string;
+  filename: string;
+  status: string;
+  created_at: string;
+}
+
+export interface PolicyUploadResult {
+  id: string;
+  title: string;
+  version: string;
+  filename: string;
+  status: string;
+  created_at: string;
+  extracted_chars: number;
+  section_count: number;
+  chunk_count: number;
+  embedding_model: string;
+  embedding_dimensions: number;
+}
+
+export interface PolicySearchResult {
+  tenant_id: string | null;
+  document_id: string;
+  title: string;
+  version: string;
+  filename: string;
+  section: string | null;
+  page_start: number | null;
+  page_end: number | null;
+  page_numbers: number[];
+  chunk_id: string;
+  chunk_index: number;
+  content: string;
+  similarity: number;
+  semantic_score: number | null;
+  lexical_score: number | null;
+  rrf_score: number;
+  retrieval_sources: string[];
+  match_source: string;
+  citation: string;
+}
+
+export interface PolicySearchResponse {
+  query: string;
+  results: PolicySearchResult[];
+  insufficient_evidence: boolean;
+  embedding_model: string;
+  embedding_dimensions: number;
+}
+
+export async function uploadPolicyDocument(
+  file: File,
+  title: string,
+  version: string
+): Promise<PolicyUploadResult> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("title", title);
+  formData.append("version", version);
+  const csrf = currentCsrfToken();
+  const headers: Record<string, string> = {};
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(`${API_BASE}/v1/policies/documents`, {
+    method: "POST",
+    headers,
+    body: formData,
+    credentials: "include",
+    cache: "no-store",
+  });
+  return parseResponse<PolicyUploadResult>(res);
+}
+
+export async function fetchPolicyDocuments(): Promise<PolicyDocumentItem[]> {
+  return apiFetch<PolicyDocumentItem[]>("/v1/policies/documents");
+}
+
+export async function searchPolicyDocuments(
+  query: string,
+  limit: number = 5
+): Promise<PolicySearchResponse> {
+  const q = new URLSearchParams();
+  q.set("q", query);
+  q.set("limit", String(limit));
+  return apiFetch<PolicySearchResponse>(`/v1/policies/search?${q.toString()}`);
+}
+
+// B2B Purchase Orders & Supplier Invoices
+
+export interface PurchaseOrderLineIn {
+  sku: string;
+  ordered_qty: string;
+  unit_price: string;
+  tax_rate: string;
+}
+
+export interface PurchaseOrderCreatePayload {
+  po_number: string;
+  vendor: { id: string };
+  currency: string;
+  order_date?: string | null;
+  expected_date?: string | null;
+  notes?: string | null;
+  lines: PurchaseOrderLineIn[];
+}
+
+export interface PurchaseOrderLineItem {
+  sku: string;
+  ordered_qty: string;
+  accepted_qty: string;
+  rejected_qty: string;
+  unit_price: string;
+  tax_rate: string;
+  line_total: string;
+}
+
+export interface PurchaseOrderItem {
+  id: string;
+  po_number: string;
+  vendor_id: string;
+  status: string;
+  currency: string;
+  authorized_amount?: string;
+  subtotal?: string;
+  tax_amount?: string;
+  total_amount: string;
+  lines?: PurchaseOrderLineItem[];
+}
+
+export interface SupplierInvoiceItem {
+  invoice_id: string;
+  bill_number: number | null;
+  supplier_invoice_number: string | null;
+  vendor_id: string;
+  po_id: string | null;
+  po_number: string | null;
+  amount: string;
+  currency: string;
+  status: string;
+  extraction_status: string;
+  validation_status: string;
+  match_status: string | null;
+  template_version: string | null;
+  correction_count: number;
+  registered_at: string | null;
+}
+
+export interface SupplierInvoiceDetail {
+  invoice_id: string;
+  bill_number: number | null;
+  supplier_invoice_number: string | null;
+  vendor_id: string;
+  po_id: string | null;
+  po_number: string | null;
+  amount: string;
+  subtotal: string;
+  tax_amount: string;
+  currency: string;
+  status: string;
+  extraction_status: string;
+  validation_status: string;
+  match_status: string | null;
+  template_version: string | null;
+  correction_count: number;
+  document: { id: string; sha256: string; size_bytes: number; original_pdf_preserved: boolean } | null;
+  lines: {
+    line_number: number;
+    sku: string;
+    quantity: string;
+    unit_price: string;
+    tax_rate: string;
+    subtotal: string;
+    tax_amount: string;
+    line_total: string;
+  }[];
+  corrections: {
+    id: string;
+    field_name: string;
+    original_value: string;
+    corrected_value: string;
+    reason_redacted: string;
+    actor: string;
+    created_at: string;
+  }[];
+  matching: {
+    status: string;
+    reason_codes: string[];
+    summary_redacted: string;
+    lines: {
+      sku: string;
+      ordered_qty: string;
+      accepted_qty: string;
+      invoiced_qty: string;
+      unit_price_variance: string;
+      tax_variance: string;
+      status: string;
+      reason_codes: string[];
+    }[];
+  } | null;
+}
+
+export async function fetchPurchaseOrders(vendorId?: string): Promise<PurchaseOrderItem[]> {
+  const q = new URLSearchParams();
+  if (vendorId) q.set("vendor_id", vendorId);
+  const suffix = q.toString() ? `?${q.toString()}` : "";
+  return apiFetch<PurchaseOrderItem[]>(`/v1/b2b/purchase-orders${suffix}`);
+}
+
+export async function createPurchaseOrder(payload: PurchaseOrderCreatePayload): Promise<PurchaseOrderItem> {
+  return apiFetch<PurchaseOrderItem>("/v1/b2b/purchase-orders", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchSupplierInvoices(params: { vendorId?: string; matchStatus?: string } = {}): Promise<SupplierInvoiceItem[]> {
+  const q = new URLSearchParams();
+  if (params.vendorId) q.set("vendor_id", params.vendorId);
+  if (params.matchStatus) q.set("match_status", params.matchStatus);
+  const suffix = q.toString() ? `?${q.toString()}` : "";
+  return apiFetch<SupplierInvoiceItem[]>(`/v1/b2b/supplier-invoices${suffix}`);
+}
+
+export async function fetchSupplierInvoiceDetail(invoiceId: string): Promise<SupplierInvoiceDetail> {
+  return apiFetch<SupplierInvoiceDetail>(`/v1/b2b/supplier-invoices/${encodeURIComponent(invoiceId)}`);
+}
+
+export async function matchSupplierInvoice(invoiceId: string): Promise<SupplierInvoiceDetail> {
+  return apiFetch<SupplierInvoiceDetail>(`/v1/b2b/supplier-invoices/${encodeURIComponent(invoiceId)}/match`, {
+    method: "POST",
+  });
+}
+
+export async function correctSupplierInvoice(invoiceId: string, fieldName: string, correctedValue: string, reason: string): Promise<any> {
+  return apiFetch(`/v1/b2b/supplier-invoices/${encodeURIComponent(invoiceId)}/correct`, {
+    method: "POST",
+    body: JSON.stringify({ field_name: fieldName, corrected_value: correctedValue, reason }),
+  });
+}
+
+export async function fetchB2BDashboard(): Promise<any> {
+  return apiFetch("/v1/b2b/dashboard");
+}
+
+export async function fetchB2BMonitoring(): Promise<any> {
+  return apiFetch("/v1/b2b/monitoring");
+}
+
+export interface SupplierInvoiceCreatePayload {
+  pdf_base64: string;
+  supplier_invoice_number: string;
+  vendor: { id?: string; entity_code?: string };
+  po_number?: string | null;
+}
+
+export async function createSupplierInvoice(payload: SupplierInvoiceCreatePayload): Promise<SupplierInvoiceItem> {
+  return apiFetch<SupplierInvoiceItem>("/v1/b2b/supplier-invoices", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
