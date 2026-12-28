@@ -127,6 +127,15 @@ def _parse_answer(raw: str, evidence: list[dict[str, Any]], model_name: str) -> 
 
 def generate_policy_answer(question: str, evidence: list[dict[str, Any]]) -> dict[str, Any]:
     """Generate a natural-language answer and resolve every citation server-side."""
+    if not evidence:
+        return {
+            "answer": "I couldn't find indexed policy evidence that answers this question. Upload or verify the relevant policy document, then ask again.",
+            "citations": [],
+            "insufficient_evidence": True,
+            "status": "insufficient_evidence",
+            "model": None,
+        }
+
     provider = (settings.investigation_model_provider or "").strip().lower()
     if not provider:
         raise PolicyGenerationUnavailable(
@@ -138,14 +147,6 @@ def generate_policy_answer(question: str, evidence: list[dict[str, Any]]) -> dic
         raise PolicyGenerationUnavailable(
             "Policy answer generation requires a model base URL and model name."
         )
-    if not evidence:
-        return {
-            "answer": "I couldn't find indexed policy evidence that answers this question. Upload or verify the relevant policy document, then ask again.",
-            "citations": [],
-            "insufficient_evidence": True,
-            "status": "insufficient_evidence",
-            "model": None,
-        }
 
     url = _normalise_model_url(settings.investigation_model_base_url)
     body = json.dumps({
