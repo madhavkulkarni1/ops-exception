@@ -78,6 +78,67 @@ async def upload_policy_document(
     }
 
 
+@router.post("/documents/{document_id}/reindex")
+async def reindex_policy_document(
+    document_id: str,
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("policies:manage")),
+) -> dict:
+    """Rebuild an existing policy's extraction, chunks and embeddings in place."""
+    document = await session.scalar(select(PolicyDocument).where(
+        PolicyDocument.id == document_id,
+        PolicyDocument.tenant_id == identity.tenant_id,
+    ))
+    if document is None:
+        raise DomainError(title="Policy document not found", detail="The policy document does not exist.", status_code=404)
+    try:
+        content = await file.read(settings.max_upload_bytes + 1)
+        result = await ingest_policy(
+            session,
+            tenant_id=identity.tenant_id,
+            actor=identity.email,
+            filename=file.filename or document.original_filename,
+            title=document.title,
+            version=document.version,
+            content=content,
+            reindex_document_id=document.id,
+        )
+        session.add(AuditEvent(
+            tenant_id=identity.tenant_id,
+            actor=identity.email,
+            entity_type="policy_document",
+            entity_id=document.id,
+            action="policy_document_reindexed",
+            detail_redacted=redact_text(
+                f"title={document.title}; version={document.version}; sha256={document.sha256}"
+            ),
+        ))
+        await session.commit()
+    except PolicyRAGError as exc:
+        await session.rollback()
+        raise DomainError(title="Policy re-indexing failed", detail=str(exc), status_code=400) from exc
+    except Exception:
+        await session.rollback()
+        logger.exception("Unexpected policy re-indexing failure for tenant %s", redact_text(identity.tenant_id))
+        raise
+    finally:
+        await file.close()
+    return {
+        "id": result.document.id,
+        "title": result.document.title,
+        "version": result.document.version,
+        "filename": result.document.original_filename,
+        "status": result.document.status,
+        "created_at": result.document.created_at.isoformat(),
+        "extracted_chars": result.extracted_chars,
+        "section_count": result.section_count,
+        "chunk_count": result.chunk_count,
+        "embedding_model": result.embedding_model,
+        "embedding_dimensions": result.embedding_dimensions,
+    }
+
+
 @router.get("/documents")
 async def list_policy_documents(
     session: AsyncSession = Depends(get_db_session),
