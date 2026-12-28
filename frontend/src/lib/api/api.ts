@@ -640,6 +640,25 @@ export async function uploadPolicyDocument(
   return parseResponse<PolicyUploadResult>(res);
 }
 
+export async function reindexPolicyDocument(
+  documentId: string,
+  file: File
+): Promise<PolicyUploadResult> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const csrf = currentCsrfToken();
+  const headers: Record<string, string> = {};
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(`${API_BASE}/v1/policies/documents/${encodeURIComponent(documentId)}/reindex`, {
+    method: "POST",
+    headers,
+    body: formData,
+    credentials: "include",
+    cache: "no-store",
+  });
+  return parseResponse<PolicyUploadResult>(res);
+}
+
 export async function fetchPolicyDocuments(): Promise<PolicyDocumentItem[]> {
   return apiFetch<PolicyDocumentItem[]>("/v1/policies/documents");
 }
