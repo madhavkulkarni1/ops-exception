@@ -200,6 +200,11 @@ def generate_policy_answer(question: str, evidence: list[dict[str, Any]]) -> dic
             {"role": "user", "content": _build_prompt(question, evidence)},
         ],
         "temperature": 0,
+        # Ollama's Qwen3.5 model can spend its default completion budget on
+        # reasoning and return no complete JSON in message.content. Disable
+        # thinking explicitly and reserve a bounded answer budget.
+        "think": False,
+        "max_tokens": 768,
         "reasoning_effort": "none",
         "stream": False,
     }).encode("utf-8")
