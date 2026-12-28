@@ -406,7 +406,12 @@ def _docx_cell_vmerge(cell: ET.Element) -> str | None:
 
 
 def _docx_table_to_text(table: ET.Element) -> str:
-    rows: list[str] = []
+    """Serialize DOCX tables as self-describing, row-oriented retrieval text.
+
+    Repeating the column labels on every data row prevents a chunk boundary
+    from separating a numeric value from the meaning of its column.
+    """
+    rows: list[list[str]] = []
     # Grid column -> (grid span, anchor text) for vertical merges that are
     # active from the previous row.
     vmerge_active: dict[int, tuple[int, str]] = {}
@@ -424,21 +429,35 @@ def _docx_table_to_text(table: ET.Element) -> str:
             elif vmerge == "continue":
                 anchor = vmerge_active.get(column)
                 if anchor is not None and anchor[0] == span:
-                    # Valid continuation: suppress this cell's own text and
-                    # keep the column filled with the active anchor value.
                     cells.append(anchor[1])
                     next_vmerge_active[column] = anchor
                 else:
-                    # Missing or mismatched merge metadata: keep the cell's
-                    # own text at its column instead of suppressing it.
                     cells.append(text)
             else:
                 cells.append(text)
             column += span
         vmerge_active = next_vmerge_active
         if any(cells):
-            rows.append(" | ".join(cells).strip())
-    return "\n".join(rows).strip()
+            rows.append(cells)
+
+    if not rows:
+        return ""
+    headers = [cell.strip() for cell in rows[0]]
+    if len(rows) == 1 or not any(headers):
+        return "\n".join(" | ".join(row).strip() for row in rows).strip()
+
+    rendered = ["Table columns: " + " | ".join(headers)]
+    for row_number, row in enumerate(rows[1:], start=1):
+        fields = []
+        for index, value in enumerate(row):
+            value = value.strip()
+            if not value:
+                continue
+            label = headers[index] if index < len(headers) and headers[index] else f"Column {index + 1}"
+            fields.append(f"{label}: {value}")
+        if fields:
+            rendered.append(f"Table row {row_number}: " + "; ".join(fields))
+    return "\n".join(rendered).strip()
 
 
 def extract_docx_document(filename: str, content: bytes) -> ExtractionResult:
