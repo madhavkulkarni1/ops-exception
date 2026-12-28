@@ -1,6 +1,15 @@
-import pytest
+import json
 
-from app.policy.generation import PolicyGenerationError, _parse_answer, generate_policy_answer
+import pytest
+from pydantic import SecretStr
+
+from app.policy import generation
+from app.policy.generation import (
+    PolicyGenerationError,
+    PolicyGenerationUnavailable,
+    _parse_answer,
+    generate_policy_answer,
+)
 from app.shared.config import settings
 
 
@@ -56,3 +65,50 @@ def test_no_evidence_returns_abstention_without_model_configuration(monkeypatch)
     assert result["insufficient_evidence"] is True
     assert result["citations"] == []
     assert result["status"] == "insufficient_evidence"
+
+
+
+def test_generation_calls_configured_chat_endpoint_with_bearer_token(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "investigation_model_provider", "local_http")
+    monkeypatch.setattr(settings, "investigation_model_base_url", "https://llm.example/v1/chat/completions")
+    monkeypatch.setattr(settings, "investigation_model_name", "test-chat-model")
+    monkeypatch.setattr(settings, "investigation_model_api_key", SecretStr("test-secret"))
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self) -> bytes:
+            content = json.dumps({
+                "choices": [{
+                    "message": {
+                        "content": json.dumps({
+                            "answer": "The policy requires procurement review [E1].",
+                            "evidence_ids": ["E1"],
+                        })
+                    }
+                }]
+            })
+            return content.encode()
+
+    def fake_urlopen(request, timeout):
+        assert request.full_url == "https://llm.example/v1/chat/completions"
+        assert request.get_header("Authorization") == "Bearer test-secret"
+        assert timeout == settings.investigation_timeout_seconds
+        return FakeResponse()
+
+    monkeypatch.setattr(generation, "urlopen", fake_urlopen)
+    result = generate_policy_answer("What is the approval rule?", _evidence())
+
+    assert result["status"] == "answered"
+    assert result["model"] == "test-chat-model"
+    assert result["citations"][0]["chunk_id"] == "pch_1"
+
+
+def test_generation_requires_model_when_retrieval_has_evidence(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "investigation_model_provider", None)
+    with pytest.raises(PolicyGenerationUnavailable, match="not configured"):
+        generate_policy_answer("What is the policy?", _evidence())
