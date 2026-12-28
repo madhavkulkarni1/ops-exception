@@ -105,6 +105,9 @@ def _parse_answer(raw: str, evidence: list[dict[str, Any]], model_name: str) -> 
             "status": "insufficient_evidence",
             "model": model_name,
         }
+    inline_ids = re.findall(r"\[(E\d+)\]", answer)
+    if any(item not in selected for item in inline_ids):
+        raise PolicyGenerationError("The answer contains an unsupported inline evidence reference.")
     if not selected:
         raise PolicyGenerationError("The answer model did not cite any retrieved evidence.")
 
@@ -123,10 +126,6 @@ def _parse_answer(raw: str, evidence: list[dict[str, Any]], model_name: str) -> 
             "citation": source["citation"],
             "excerpt": source["content"],
         })
-    # Reject fabricated inline evidence labels even if the separate allowlist is valid.
-    inline_ids = re.findall(r"\[(E\d+)\]", answer)
-    if any(item not in selected for item in inline_ids):
-        raise PolicyGenerationError("The answer contains an unsupported inline evidence reference.")
     if not inline_ids:
         answer = answer.rstrip() + " " + " ".join(f"[{item}]" for item in selected)
     for evidence_id, citation in ((item["evidence_id"], item["citation"]) for item in citations):
