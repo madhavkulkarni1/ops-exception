@@ -11,6 +11,7 @@ import {
   fetchPolicyDocuments,
   searchPolicyDocuments,
   uploadPolicyDocument,
+  reindexPolicyDocument,
 } from "@/lib/api/api";
 
 function fmtDate(value: string) {
@@ -36,6 +37,8 @@ export default function PolicyManagement({
   const [version, setVersion] = useState("1.0");
   const [file, setFile] = useState<File | null>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
+  const [reindexFiles, setReindexFiles] = useState<Record<string, File | null>>({});
+  const [reindexBusy, setReindexBusy] = useState<string | null>(null);
 
   const [query, setQuery] = useState("");
   const [searchLimit, setSearchLimit] = useState(5);
@@ -101,6 +104,27 @@ export default function PolicyManagement({
       handleError(e, "Could not upload policy document.");
     } finally {
       setUploadBusy(false);
+    }
+  }
+
+  async function submitReindex(documentId: string) {
+    const selectedFile = reindexFiles[documentId];
+    if (!selectedFile) {
+      setError("Choose the original policy file to re-index.");
+      return;
+    }
+    setReindexBusy(documentId);
+    setError("");
+    setNotice("");
+    try {
+      const result = await reindexPolicyDocument(documentId, selectedFile);
+      setNotice(`Policy '${result.title}' re-indexed successfully: ${result.chunk_count} chunks rebuilt.`);
+      setReindexFiles((current) => ({ ...current, [documentId]: null }));
+      await loadDocuments();
+    } catch (e) {
+      handleError(e, "Could not re-index policy document.");
+    } finally {
+      setReindexBusy(null);
     }
   }
 
@@ -229,6 +253,7 @@ export default function PolicyManagement({
                       <th>Filename</th>
                       <th>Status</th>
                       <th>Indexed</th>
+                      {canManage && <th>Re-index</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -246,6 +271,28 @@ export default function PolicyManagement({
                           </span>
                         </td>
                         <td>{fmtDate(doc.created_at)}</td>
+                        {canManage && (
+                          <td>
+                            <input
+                              aria-label={`Replacement file for ${doc.title}`}
+                              type="file"
+                              accept=".pdf,.txt,.md,.markdown,.docx"
+                              onChange={(e) => setReindexFiles((current) => ({
+                                ...current,
+                                [doc.id]: e.target.files?.[0] ?? null,
+                              }))}
+                              disabled={reindexBusy !== null}
+                            />
+                            <button
+                              className="text-button"
+                              type="button"
+                              onClick={() => void submitReindex(doc.id)}
+                              disabled={!reindexFiles[doc.id] || reindexBusy !== null}
+                            >
+                              {reindexBusy === doc.id ? "Re-indexing…" : "Re-index"}
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
