@@ -60,7 +60,9 @@ def _build_prompt(question: str, evidence: list[dict[str, Any]]) -> str:
         "Do not invent rules, limits, dates, or approvals. If the evidence does not answer "
         "the question, say what is missing. Explain in clear, concise professional language. "
         "Separate explicit policy requirements from practical recommendations. "
-        "Return ONLY a JSON object with keys: answer (string), evidence_ids (array of strings). "
+        "Return ONLY a JSON object with keys: answer (string), evidence_ids (array of strings), "
+        "insufficient_evidence (boolean). Set insufficient_evidence=true and evidence_ids=[] "
+        "when the retrieved passages do not actually answer the question. "
         "Use only evidence IDs from the supplied list. Cite relevant IDs inline as [E1], [E2]. "
         "Do not cite evidence that does not support the claim.\n\n"
         f"INPUT_JSON:\n{json.dumps(payload, ensure_ascii=False, default=str)}"
@@ -85,11 +87,24 @@ def _parse_answer(raw: str, evidence: list[dict[str, Any]], model_name: str) -> 
         raise PolicyGenerationError("The answer model returned an empty or oversized answer.")
     if not isinstance(ids, list) or any(not isinstance(item, str) for item in ids):
         raise PolicyGenerationError("The answer model returned invalid evidence references.")
+    insufficient = payload.get("insufficient_evidence", False)
+    if not isinstance(insufficient, bool):
+        raise PolicyGenerationError("The answer model returned an invalid evidence status.")
 
     allowed = {f"E{i}" for i in range(1, min(len(evidence), _MAX_EVIDENCE_ITEMS) + 1)}
     selected = list(dict.fromkeys(ids))
     if any(item not in allowed for item in selected):
         raise PolicyGenerationError("The answer model referenced evidence that was not retrieved.")
+    if insufficient:
+        if selected or re.search(r"\\[E\\d+\\]", answer):
+            raise PolicyGenerationError("An insufficient-evidence answer cannot cite policy passages.")
+        return {
+            "answer": answer.strip(),
+            "citations": [],
+            "insufficient_evidence": True,
+            "status": "insufficient_evidence",
+            "model": model_name,
+        }
     if not selected:
         raise PolicyGenerationError("The answer model did not cite any retrieved evidence.")
 
