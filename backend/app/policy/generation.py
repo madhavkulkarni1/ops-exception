@@ -166,7 +166,11 @@ def generate_policy_answer(question: str, evidence: list[dict[str, Any]]) -> dic
         "temperature": 0,
         "stream": False,
     }).encode("utf-8")
-    request = Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    headers = {"Content-Type": "application/json"}
+    api_key = settings.investigation_model_api_key
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key.get_secret_value()}"
+    request = Request(url, data=body, headers=headers, method="POST")
     try:
         with urlopen(request, timeout=settings.investigation_timeout_seconds) as response:
             payload = json.loads(response.read().decode("utf-8", "replace"))
