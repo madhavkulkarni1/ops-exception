@@ -96,10 +96,16 @@ def _parse_answer(raw: str, evidence: list[dict[str, Any]], model_name: str) -> 
     if any(item not in allowed for item in selected):
         raise PolicyGenerationError("The answer model referenced evidence that was not retrieved.")
     if insufficient:
-        if selected or re.search(r"\[E\d+\]", answer):
-            raise PolicyGenerationError("An insufficient-evidence answer cannot cite policy passages.")
+        # Treat the model's abstention flag as authoritative. Small local models
+        # sometimes emit evidence IDs despite declaring that the evidence is
+        # insufficient; rejecting that contradictory shape turns a safe
+        # abstention into an HTTP 502. Never expose unsupported claims/citations.
         return {
-            "answer": answer.strip(),
+            "answer": (
+                "I couldn't find enough relevant information in the retrieved "
+                "policy passages to answer this question. Please check that the "
+                "relevant policy is uploaded and indexed, or ask a more specific question."
+            ),
             "citations": [],
             "insufficient_evidence": True,
             "status": "insufficient_evidence",
