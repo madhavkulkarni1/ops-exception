@@ -257,6 +257,7 @@ async def _persist_policy_chunks(
 async def ingest_policy(
     session: "AsyncSession", *, tenant_id: str, actor: str, filename: str,
     title: str, version: str, content: bytes,
+    reindex_document_id: str | None = None,
 ) -> PolicyIngestResult:
     """Extract, chunk, embed and stage a tenant-scoped policy document.
 
@@ -288,8 +289,9 @@ async def ingest_policy(
             session, tenant_id=tenant_id, document_id=existing_by_hash.id
         )
         if existing_by_hash.status == "indexed" and existing_chunks > 0:
-            raise PolicyRAGError("This exact policy document has already been uploaded.")
-        # Recover a document left incomplete by an earlier failed ingestion.
+            if reindex_document_id != existing_by_hash.id:
+                raise PolicyRAGError("This exact policy document has already been uploaded.")
+        # Recover an incomplete document or explicitly requested re-index.
         reingest_doc = existing_by_hash
     else:
         # Changed content for the same tenant document replaces it in place.
