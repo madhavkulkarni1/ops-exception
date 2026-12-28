@@ -178,6 +178,7 @@ def generate_policy_answer(question: str, evidence: list[dict[str, Any]]) -> dic
             {"role": "user", "content": _build_prompt(question, evidence)},
         ],
         "temperature": 0,
+        "reasoning_effort": "none",
         "stream": False,
     }).encode("utf-8")
     headers = {"Content-Type": "application/json"}
