@@ -52,3 +52,40 @@ This milestone is single-turn question answering. Conversation persistence,
 follow-up question rewriting, reranking, and claim-level semantic faithfulness
 evaluation are later phases. The existing `GET /v1/policies/search` endpoint
 continues to expose raw retrieval results for diagnostics.
+
+
+## Free local Ollama tunnel (development / low-availability setup)
+
+Do not tunnel Ollama port `11434` directly. Run the authenticated narrow proxy
+in `backend/scripts/ollama_tunnel_proxy.py`; it binds only to loopback,
+forwards only chat-completions requests, and requires a Bearer token.
+
+On the Windows computer that runs Ollama, open PowerShell in the repository:
+
+```powershell
+$env:OLLAMA_PROXY_TOKEN = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+$env:OLLAMA_PROXY_PORT = "11435"
+python backend/scripts/ollama_tunnel_proxy.py
+```
+
+In a second PowerShell window, start a temporary Cloudflare Quick Tunnel:
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:11435
+```
+
+Copy the generated `https://....trycloudflare.com` hostname. In Render backend
+environment variables set:
+
+- `INVESTIGATION_MODEL_PROVIDER=local_http`
+- `INVESTIGATION_MODEL_BASE_URL=https://YOUR-QUICK-TUNNEL.trycloudflare.com/v1/chat/completions`
+- `INVESTIGATION_MODEL_NAME=qwen3.5:4b-fast`
+- `INVESTIGATION_MODEL_API_KEY` = the exact value of `OLLAMA_PROXY_TOKEN`
+- `INVESTIGATION_TIMEOUT_SECONDS=90`
+
+Keep the first PowerShell window and the tunnel window running. The Quick Tunnel
+hostname changes whenever it is restarted, so update Render when that happens.
+Quick Tunnels are intended for testing, have no uptime guarantee, and their
+random URL is public; the proxy's required high-entropy Bearer token is therefore
+mandatory. Never tunnel port 11434 directly. For production, use a named tunnel
+with Cloudflare Access service-token protection and a stable hostname.
