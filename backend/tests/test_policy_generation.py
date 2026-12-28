@@ -128,10 +128,15 @@ def test_model_can_abstain_when_retrieved_chunks_are_not_relevant() -> None:
     assert result["status"] == "insufficient_evidence"
 
 
-def test_insufficient_answer_cannot_include_citations() -> None:
-    with pytest.raises(PolicyGenerationError, match="cannot cite"):
-        _parse_answer(
-            '{"answer":"No evidence [E1].","evidence_ids":[],"insufficient_evidence":true}',
-            _evidence(),
-            "test-model",
-        )
+def test_insufficient_answer_with_contradictory_citations_is_safe_abstention() -> None:
+    result = _parse_answer(
+        '{"answer":"No evidence [E1].","evidence_ids":["E1"],"insufficient_evidence":true}',
+        _evidence(),
+        "test-model",
+    )
+
+    assert result["insufficient_evidence"] is True
+    assert result["citations"] == []
+    assert result["status"] == "insufficient_evidence"
+    assert "[E1]" not in result["answer"]
+    assert "couldn't find enough relevant information" in result["answer"]
