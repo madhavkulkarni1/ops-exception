@@ -91,6 +91,7 @@ class Settings(BaseSettings):
         "investigation_model_provider",
         "investigation_model_base_url",
         "investigation_model_name",
+        "investigation_model_api_key",
         mode="before",
     )
     @classmethod
