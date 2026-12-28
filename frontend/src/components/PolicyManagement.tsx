@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ApiError,
+  askPolicyQuestion,
   CurrentUser,
+  PolicyAnswerResponse,
   PolicyDocumentItem,
   PolicySearchResponse,
   fetchPolicyDocuments,
@@ -39,6 +41,10 @@ export default function PolicyManagement({
   const [searchLimit, setSearchLimit] = useState(5);
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchResult, setSearchResult] = useState<PolicySearchResponse | null>(null);
+
+  const [assistantQuestion, setAssistantQuestion] = useState("");
+  const [assistantBusy, setAssistantBusy] = useState(false);
+  const [assistantAnswer, setAssistantAnswer] = useState<PolicyAnswerResponse | null>(null);
 
   const handleError = useCallback(
     (e: unknown, fallback: string) => {
@@ -95,6 +101,22 @@ export default function PolicyManagement({
       handleError(e, "Could not upload policy document.");
     } finally {
       setUploadBusy(false);
+    }
+  }
+
+  async function submitAssistantQuestion(e: React.FormEvent) {
+    e.preventDefault();
+    if (!assistantQuestion.trim()) return;
+    setAssistantBusy(true);
+    setError("");
+    setAssistantAnswer(null);
+    try {
+      const result = await askPolicyQuestion(assistantQuestion.trim());
+      setAssistantAnswer(result);
+    } catch (e) {
+      handleError(e, "Policy assistant could not answer this question.");
+    } finally {
+      setAssistantBusy(false);
     }
   }
 
@@ -228,6 +250,55 @@ export default function PolicyManagement({
                     ))}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </section>
+
+          <section className="panel" style={{ marginTop: 16 }}>
+            <div className="panel-heading">
+              <div>
+                <h3>Ask the policy assistant</h3>
+                <p>Ask a question in plain language. Answers are generated only from retrieved policy evidence.</p>
+              </div>
+            </div>
+            <form onSubmit={submitAssistantQuestion}>
+              <label className="field">
+                <span>Your question</span>
+                <textarea
+                  aria-label="Ask the policy assistant"
+                  value={assistantQuestion}
+                  onChange={(e) => setAssistantQuestion(e.target.value)}
+                  placeholder="e.g. What approval is required when an invoice exceeds the PO amount?"
+                  rows={3}
+                  maxLength={1000}
+                />
+              </label>
+              <div className="form-footer">
+                <p>Every policy answer must include source citations. Unsupported questions are not guessed.</p>
+                <button className="button button-primary" type="submit" disabled={assistantBusy || !assistantQuestion.trim()}>
+                  {assistantBusy ? "Preparing answer…" : "Ask policy assistant"}
+                </button>
+              </div>
+            </form>
+            {assistantAnswer && (
+              <div className="evidence-list" style={{ marginTop: 16 }}>
+                <div className="event-row">
+                  <b>{assistantAnswer.insufficient_evidence ? "Insufficient policy evidence" : "Answer"}</b>
+                  <p style={{ whiteSpace: "pre-wrap" }}>{assistantAnswer.answer}</p>
+                </div>
+                {assistantAnswer.citations.length > 0 && (
+                  <div className="event-row">
+                    <b>Sources</b>
+                    {assistantAnswer.citations.map((citation) => (
+                      <div key={citation.chunk_id} style={{ marginTop: 8 }}>
+                        <b>{citation.citation}</b>
+                        <span>{citation.filename}{citation.page_numbers.length ? ` · pages ${citation.page_numbers.join(", ")}` : ""}</span>
+                        {citation.section && <span>Section: {citation.section}</span>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="muted">Model: {assistantAnswer.model ?? "No model used"} · Status: {assistantAnswer.status.replaceAll("_", " ")}</p>
               </div>
             )}
           </section>

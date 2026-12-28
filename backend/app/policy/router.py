@@ -1,10 +1,16 @@
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import Identity, require_permission
+from app.policy.generation import (
+    PolicyGenerationError,
+    PolicyGenerationUnavailable,
+    generate_policy_answer,
+)
 from app.policy.rag import PolicyRAGError, ingest_policy, search_policy
 from app.shared.config import redact_text, settings
 from app.shared.database import get_db_session
@@ -116,4 +122,56 @@ async def search_policy_documents(
         "insufficient_evidence": not results,
         "embedding_model": settings.policy_embedding_model,
         "embedding_dimensions": settings.policy_embedding_dimensions,
+    }
+
+
+
+class PolicyAskRequest(BaseModel):
+    question: str = Field(min_length=2, max_length=1000)
+
+
+@router.post("/ask")
+async def ask_policy_question(
+    payload: PolicyAskRequest,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("policies:view")),
+) -> dict:
+    """Answer a natural-language policy question using retrieved tenant evidence."""
+    try:
+        evidence = await search_policy(
+            session,
+            tenant_id=identity.tenant_id,
+            query=payload.question,
+            limit=8,
+        )
+        answer = generate_policy_answer(payload.question.strip(), evidence)
+    except PolicyRAGError as exc:
+        await session.rollback()
+        logger.warning(
+            "Policy question retrieval failed for tenant %s: %s",
+            redact_text(identity.tenant_id),
+            redact_text(str(exc)),
+        )
+        raise DomainError(title="Policy retrieval failed", detail=str(exc), status_code=400) from exc
+    except PolicyGenerationUnavailable as exc:
+        raise DomainError(
+            title="Policy answer generation unavailable",
+            detail=str(exc),
+            status_code=503,
+        ) from exc
+    except PolicyGenerationError as exc:
+        logger.warning(
+            "Policy answer generation failed for tenant %s: %s",
+            redact_text(identity.tenant_id),
+            redact_text(str(exc)),
+        )
+        raise DomainError(
+            title="Policy answer generation failed",
+            detail=str(exc),
+            status_code=502,
+        ) from exc
+
+    return {
+        "question": payload.question.strip(),
+        **answer,
     }

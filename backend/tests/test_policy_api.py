@@ -151,6 +151,79 @@ async def test_policy_upload_list_and_search_serialization(policy_client: AsyncC
 
 
 @pytest.mark.asyncio
+async def test_policy_ask_returns_grounded_abstention_when_no_documents_exist(
+    policy_client: AsyncClient,
+) -> None:
+    await login_client(policy_client, email="admin_a@test.example", password=PASSWORD)
+
+    response = await policy_client.post(
+        "/v1/policies/ask",
+        json={"question": "What approval is required for an invoice variance?"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "insufficient_evidence"
+    assert body["insufficient_evidence"] is True
+    assert body["citations"] == []
+    assert "couldn't find indexed policy evidence" in body["answer"]
+
+
+@pytest.mark.asyncio
+async def test_policy_ask_returns_natural_language_answer_with_resolved_citation(
+    policy_client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await login_client(policy_client, email="admin_a@test.example", password=PASSWORD)
+    uploaded = await _upload(policy_client)
+
+    def fake_answer(question: str, evidence: list[dict]) -> dict:
+        assert question == "What is the PO variance approval rule?"
+        assert evidence
+        return {
+            "answer": "The policy requires procurement review (Accounts Payable Policy v1.0, page 1).",
+            "citations": [{
+                "evidence_id": "E1",
+                "document_id": uploaded["id"],
+                "chunk_id": evidence[0]["chunk_id"],
+                "title": "Apex Accounts Payable Policy",
+                "version": "1.0",
+                "filename": "ap_policy_test.txt",
+                "section": evidence[0]["section"],
+                "page_numbers": evidence[0]["page_numbers"],
+                "citation": evidence[0]["citation"],
+            }],
+            "insufficient_evidence": False,
+            "status": "answered",
+            "model": "test-model",
+        }
+
+    monkeypatch.setattr("app.policy.router.generate_policy_answer", fake_answer)
+    response = await policy_client.post(
+        "/v1/policies/ask",
+        json={"question": "What is the PO variance approval rule?"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "answered"
+    assert body["citations"][0]["document_id"] == uploaded["id"]
+    assert body["citations"][0]["chunk_id"]
+
+
+@pytest.mark.asyncio
+async def test_policy_ask_is_available_to_policy_view_role(policy_client: AsyncClient) -> None:
+    await login_client(policy_client, email="analyst_a@test.example", password=PASSWORD)
+
+    response = await policy_client.post(
+        "/v1/policies/ask",
+        json={"question": "What is the invoice approval policy?"},
+    )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_policy_invalid_file_returns_meaningful_error(policy_client: AsyncClient) -> None:
     await login_client(policy_client, email="admin_a@test.example", password=PASSWORD)
     bad_extension = await policy_client.post(

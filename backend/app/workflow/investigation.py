@@ -349,13 +349,18 @@ class LocalHttpInvestigationModel:
                     {"role": "user", "content": build_investigation_prompt(request)},
                 ],
                 "temperature": 0,
+                "reasoning_effort": "none",
                 "stream": False,
             }
         ).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        api_key = settings.investigation_model_api_key
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key.get_secret_value()}"
         req = Request(
             self.base_url,
             data=body,
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
