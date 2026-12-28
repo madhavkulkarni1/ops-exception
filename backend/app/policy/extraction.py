@@ -29,6 +29,7 @@ class ExtractedPage:
     text: str
     extraction_method: str
     section_hint: str | None = None
+    block_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,11 @@ class ExtractionResult:
 
 _MIN_TEXT_CHARS = 40
 _MIN_PDF_NATIVE_CHARS = 40
+# Bounded OCR to avoid unbounded rendering/CPU cost on large PDFs.
+_MAX_PDF_PAGES = 200
+_MAX_OCR_PAGES = 20
+_OCR_DPI = 200
+_OCR_MAX_PIXELS = 8_000_000  # ~8MP guardrail per page
 
 
 def _normalize_text(text: str) -> str:
@@ -76,7 +82,7 @@ def extract_text_document(filename: str, content: bytes, *, file_type: str) -> E
     return ExtractionResult(
         filename=filename,
         file_type=file_type,
-        pages=[ExtractedPage(page_number=None, text=text, extraction_method=file_type)],
+        pages=[ExtractedPage(page_number=None, text=text, extraction_method=file_type, block_index=0)],
         text=text,
         metadata={"char_count": len(text)},
     )
@@ -84,7 +90,7 @@ def extract_text_document(filename: str, content: bytes, *, file_type: str) -> E
 
 def _looks_encrypted_pdf(exc: Exception) -> bool:
     message = str(exc).lower()
-    return "encrypt" in message or "password" in message or "aes" in message and "decrypt" in message
+    return "encrypt" in message or "password" in message or ("aes" in message and "decrypt" in message)
 
 
 def _pdf_page_has_nontext_content(page: Any) -> bool:
@@ -176,28 +182,54 @@ def _pdf_page_has_nontext_content(page: Any) -> bool:
         return True
 
 
+
 def _ocr_pdf_bytes_page(content: bytes, page_number: int) -> tuple[str, str | None]:
     """Optional OCR fallback for scanned PDFs.
 
     Uses pymupdf + pytesseract/Pillow when available. Returns (text, error).
+    Resource usage is bounded (DPI/pixel cap) to avoid runaway rendering cost.
     """
     try:
         import pymupdf  # type: ignore
         import pytesseract  # type: ignore
         from PIL import Image  # type: ignore
-        from pytesseract import TesseractError, TesseractNotFoundError  # type: ignore
-    except ImportError as exc:
+    except (ImportError, OSError) as exc:
         return "", f"OCR unavailable: {exc.__class__.__name__}"
 
     try:
         with pymupdf.open(stream=content, filetype="pdf") as doc:
             page = doc[page_number - 1]
-            pixmap = page.get_pixmap(dpi=300, alpha=False)
-            image = Image.frombytes("RGB", [pixmap.width, pixmap.height], pixmap.samples)
+            # Compute a safe scale from page dimensions BEFORE rendering. This
+            # prevents allocating an oversized pixmap and only then downscaling it.
+            rect = page.rect
+            width_pt, height_pt = float(rect.width), float(rect.height)
+            if width_pt <= 0 or height_pt <= 0:
+                return "", "OCR failed: invalid page dimensions"
+            scale = _OCR_DPI / 72.0
+            estimated_pixels = width_pt * height_pt * scale * scale
+            if estimated_pixels > _OCR_MAX_PIXELS:
+                scale *= (_OCR_MAX_PIXELS / estimated_pixels) ** 0.5
+            pixmap = page.get_pixmap(
+                matrix=pymupdf.Matrix(scale, scale),
+                colorspace=pymupdf.csRGB,
+                alpha=False,
+            )
+            width, height = int(pixmap.width), int(pixmap.height)
+            if width <= 0 or height <= 0 or width * height > _OCR_MAX_PIXELS:
+                return "", "OCR failed: rendered page exceeds pixel limit"
+            image = Image.frombytes("RGB", [width, height], pixmap.samples)
             text = pytesseract.image_to_string(image, lang="eng").strip()
             return _normalize_text(text), None
-    except (TesseractError, TesseractNotFoundError, RuntimeError, ValueError, OSError, IndexError) as exc:
-        return "", f"OCR failed: {exc.__class__.__name__}: {exc}"
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        IndexError,
+        RuntimeError,
+        pytesseract.TesseractNotFoundError,
+        pytesseract.TesseractError,
+    ) as exc:
+        return "", f"OCR failed: {exc.__class__.__name__}"
 
 
 def extract_pdf_document(filename: str, content: bytes) -> ExtractionResult:
@@ -225,9 +257,17 @@ def extract_pdf_document(filename: str, content: bytes) -> ExtractionResult:
             raise PolicyExtractionError("Encrypted PDFs are not supported.") from exc
         raise PolicyExtractionError("The uploaded PDF could not be read.") from exc
 
+    if page_count > _MAX_PDF_PAGES:
+        raise PolicyExtractionError(
+            f"PDF has too many pages ({page_count}); maximum supported is {_MAX_PDF_PAGES}."
+        )
+
     pages: list[ExtractedPage] = []
     methods: set[str] = set()
     ocr_errors: list[str] = []
+    failed_pages: list[int] = []
+    ocr_pages_used = 0
+
     for index in range(page_count):
         page_number = index + 1
         try:
@@ -240,36 +280,53 @@ def extract_pdf_document(filename: str, content: bytes) -> ExtractionResult:
                 raise PolicyExtractionError("Encrypted PDFs are not supported.") from exc
             raise PolicyExtractionError(f"PDF page {page_number} could not be read.") from exc
 
-        has_nontext = _pdf_page_has_nontext_content(page)
-        if len(native_text) >= _MIN_PDF_NATIVE_CHARS or not has_nontext:
+        if len(native_text) >= _MIN_PDF_NATIVE_CHARS:
             method = "pdf_native"
             text = native_text
+        elif not native_text and not _pdf_page_has_nontext_content(page):
+            # A truly empty page is not an extraction failure and needs no OCR.
+            method = "pdf_blank"
+            text = ""
         else:
-            ocr_text, ocr_error = _ocr_pdf_bytes_page(content, page_number)
-            if ocr_error:
-                ocr_errors.append(f"page {page_number}: {ocr_error}")
-                logger.warning(
-                    "OCR fallback failed for PDF page %d: %s",
-                    page_number,
-                    ocr_error,
-                )
-            if ocr_text:
-                method = "pdf_ocr"
-                text = ocr_text
+            if ocr_pages_used >= _MAX_OCR_PAGES:
+                ocr_error = f"OCR skipped: page limit {_MAX_OCR_PAGES} reached"
+                ocr_errors.append(f"page {page_number}: OCR page limit reached")
+                logger.warning("Policy PDF OCR skipped on page %d: page limit reached", page_number)
+                text = ""
+                method = "pdf_ocr_failed"
             else:
-                method = "pdf_native"
-                text = native_text
+                ocr_pages_used += 1
+                ocr_text, ocr_error = _ocr_pdf_bytes_page(content, page_number)
+                if ocr_error:
+                    # Keep diagnostics content-free; exception messages can contain document data.
+                    safe_error = ocr_error.split(":", 2)[1].strip() if ":" in ocr_error else "OCR error"
+                    ocr_errors.append(f"page {page_number}: {safe_error}")
+                    logger.warning("Policy PDF OCR issue on page %d (%s)", page_number, safe_error)
+                if ocr_text:
+                    method = "pdf_ocr"
+                    text = ocr_text
+                else:
+                    method = "pdf_ocr_failed"
+                    text = ""
 
         methods.add(method)
-        pages.append(ExtractedPage(page_number=page_number, text=text, extraction_method=method))
+        pages.append(ExtractedPage(page_number=page_number, text=text, extraction_method=method, block_index=index))
+        if method == "pdf_ocr_failed":
+            failed_pages.append(page_number)
+
+    # Do not silently index partially extracted policies when page extraction failed.
+    if failed_pages:
+        sample = ", ".join(str(p) for p in failed_pages[:5])
+        suffix = "" if len(failed_pages) <= 5 else f" (+{len(failed_pages) - 5} more)"
+        raise PolicyExtractionError(
+            "PDF extraction incomplete: unreadable scanned/image page(s) could not be extracted "
+            f"(pages: {sample}{suffix}). OCR fallback was attempted where available. "
+            "Upload a text-based PDF or provide a PDF with readable scanned pages/OCR support."
+        )
 
     non_empty_pages = [p for p in pages if p.text.strip()]
     combined = _normalize_text("\n\n".join(p.text for p in non_empty_pages))
     if len(combined) < _MIN_TEXT_CHARS:
-        if ocr_errors:
-            raise PolicyExtractionError(
-                "The PDF contains too little extractable text. OCR fallback was attempted but could not extract readable text."
-            )
         raise PolicyExtractionError("The policy document contains too little extractable text.")
 
     return ExtractionResult(
@@ -282,6 +339,7 @@ def extract_pdf_document(filename: str, content: bytes) -> ExtractionResult:
             "non_empty_page_count": len(non_empty_pages),
             "extraction_methods": sorted(methods),
             "ocr_errors": ocr_errors,
+            "ocr_pages_used": ocr_pages_used,
             "char_count": len(combined),
         },
     )
@@ -385,10 +443,7 @@ def _docx_table_to_text(table: ET.Element) -> str:
 
 def extract_docx_document(filename: str, content: bytes) -> ExtractionResult:
     try:
-        with (
-            zipfile.ZipFile(BytesIO(content)) as zf,
-            zf.open("word/document.xml") as fh,
-        ):
+        with zipfile.ZipFile(BytesIO(content)) as zf, zf.open("word/document.xml") as fh:
             xml = fh.read()
     except Exception as exc:
         raise PolicyExtractionError("The uploaded DOCX could not be read.") from exc
@@ -403,6 +458,7 @@ def extract_docx_document(filename: str, content: bytes) -> ExtractionResult:
         raise PolicyExtractionError("The policy document contains too little extractable text.")
 
     pages: list[ExtractedPage] = []
+    block_index = 0
     for child in list(body):
         if child.tag == _W_NS + "p":
             text = _normalize_text(_docx_text_from_element(child))
@@ -413,14 +469,18 @@ def extract_docx_document(filename: str, content: bytes) -> ExtractionResult:
             if ppr is not None:
                 pstyle = ppr.find(f"./{_W_NS}pStyle")
                 if pstyle is not None:
-                    style_name = pstyle.attrib.get(_W_NS + "val", "")
-            section_hint = text[:255] if style_name.lower().startswith(("heading", "title")) else None
+                    style_name = pstyle.attrib.get(_W_NS + "val", "") or ""
+            style_lower = style_name.lower()
+            is_heading = style_lower.startswith(("heading", "title", "subtitle"))
+            section_hint = text[:255] if is_heading else None
             pages.append(ExtractedPage(
                 page_number=None,
                 text=text,
                 extraction_method="docx_paragraph",
                 section_hint=section_hint,
+                block_index=block_index,
             ))
+            block_index += 1
         elif child.tag == _W_NS + "tbl":
             table_text = _normalize_text(_docx_table_to_text(child))
             if table_text:
@@ -429,7 +489,9 @@ def extract_docx_document(filename: str, content: bytes) -> ExtractionResult:
                     text=table_text,
                     extraction_method="docx_table",
                     section_hint=None,
+                    block_index=block_index,
                 ))
+                block_index += 1
 
     combined = _normalize_text("\n\n".join(p.text for p in pages if p.text.strip()))
     if len(combined) < _MIN_TEXT_CHARS:
