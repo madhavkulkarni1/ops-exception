@@ -590,6 +590,34 @@ export interface PolicySearchResponse {
   embedding_dimensions: number;
 }
 
+export interface PolicyAnswerCitation {
+  evidence_id: string;
+  document_id: string;
+  chunk_id: string;
+  title: string;
+  version: string;
+  filename: string;
+  section: string | null;
+  page_numbers: number[];
+  citation: string;
+}
+
+export interface PolicyAnswerResponse {
+  question: string;
+  answer: string;
+  citations: PolicyAnswerCitation[];
+  insufficient_evidence: boolean;
+  status: "answered" | "insufficient_evidence";
+  model: string | null;
+}
+
+export async function askPolicyQuestion(question: string): Promise<PolicyAnswerResponse> {
+  return apiFetch<PolicyAnswerResponse>("/v1/policies/ask", {
+    method: "POST",
+    body: JSON.stringify({ question }),
+  });
+}
+
 export async function uploadPolicyDocument(
   file: File,
   title: string,
