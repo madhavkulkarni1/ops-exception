@@ -5,21 +5,24 @@ tenant-scoped hybrid policy retrieval. It does not replace the retrieval API.
 
 ## Runtime configuration
 
-The assistant reuses the optional OpenAI-compatible chat model configuration
-already used by advisory invoice investigations:
+The assistant reuses the same Ollama/OpenAI-compatible chat endpoint configuration
+as advisory invoice investigations. The selected model is **qwen3.5:4b-fast**:
 
 - `INVESTIGATION_MODEL_PROVIDER=local_http`
-- `INVESTIGATION_MODEL_BASE_URL=https://your-provider.example/v1/chat/completions`
-- `INVESTIGATION_MODEL_NAME=your-chat-model`
-- `INVESTIGATION_MODEL_API_KEY=...` (optional for local models; required by hosted providers)
-- `INVESTIGATION_TIMEOUT_SECONDS=30` (recommended starting value)
+- `INVESTIGATION_MODEL_BASE_URL=http://localhost:11434/v1/chat/completions` (for a backend running on the same machine as Ollama)
+- `INVESTIGATION_MODEL_NAME=qwen3.5:4b-fast`
+- `INVESTIGATION_MODEL_API_KEY=...` (leave unset for a local Ollama instance)
+- `INVESTIGATION_TIMEOUT_SECONDS=60` (recommended starting value for this model)
 
 The URL must be the complete chat-completions endpoint. The service sends a
 non-streaming request and, when configured, an HTTP Bearer token. Never commit
-the API key. Configure it as a secret environment variable in Render.
+the API key.
 
-For a local Ollama-compatible server, the backend must be able to reach that
-server over the network. A laptop's `localhost` is not reachable from Render.
+**Deployment constraint:** `localhost` works only when the backend and Ollama
+run on the same machine. The Render backend cannot reach Ollama running on a
+developer laptop. To use this model from the deployed app, Ollama must be hosted
+at a network address reachable by Render (or the backend must run alongside
+Ollama). Do not expose an unauthenticated Ollama port to the public internet.
 
 ## API
 
