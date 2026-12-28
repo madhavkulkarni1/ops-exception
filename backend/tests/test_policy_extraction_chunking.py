@@ -363,7 +363,7 @@ def test_extract_docx_preserves_paragraphs_and_tables() -> None:
     assert "Policy Purpose" in result.text
     assert "vendor invoices" in result.text
     assert "Amount | Approval" in result.text
-    assert "Over 5000 | Manager" in result.text
+    assert "Amount: Over 5000; Approval: Manager" in result.text
     assert any(p.extraction_method == "docx_table" for p in result.pages)
 
 
@@ -441,9 +441,7 @@ def test_docx_vertical_merge_missing_continuation_keeps_text_in_place() -> None:
     )
     result = extract_policy_document("policy.docx", docx)
     table_page = next(p for p in result.pages if p.extraction_method == "docx_table")
-    assert table_page.text.splitlines() == [
-        "Table columns: Orphan value | Second column"
-    ]
+    assert table_page.text.splitlines() == ["Orphan value | Second column"]
 
 
 def test_docx_vertical_merge_malformed_metadata_is_conservative() -> None:
