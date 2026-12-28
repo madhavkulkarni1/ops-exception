@@ -765,7 +765,7 @@ class PolicyChunk(Base):
     section: Mapped[str | None] = mapped_column(String(255), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(
-        JSON().with_variant(Vector(384), "postgresql"),
+        JSON().with_variant(Vector(), "postgresql"),
         nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
