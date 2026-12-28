@@ -74,10 +74,26 @@ def _parse_answer(raw: str, evidence: list[dict[str, Any]], model_name: str) -> 
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise PolicyGenerationError("The answer model returned invalid structured output.") from exc
+    # Local instruct models may wrap the requested JSON in a short preamble,
+    # markdown fence, or Qwen-style <think> block despite being asked for JSON only.
+    # Remove explicit reasoning blocks and extract the first complete JSON object.
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+    decoder = json.JSONDecoder()
+    payload = None
+    parse_error = None
+    for index, character in enumerate(text):
+        if character != "{":
+            continue
+        try:
+            candidate, _end = decoder.raw_decode(text[index:])
+        except json.JSONDecodeError as exc:
+            parse_error = exc
+            continue
+        if isinstance(candidate, dict):
+            payload = candidate
+            break
+    if payload is None:
+        raise PolicyGenerationError("The answer model returned invalid structured output.") from parse_error
     if not isinstance(payload, dict):
         raise PolicyGenerationError("The answer model response must be a JSON object.")
 
