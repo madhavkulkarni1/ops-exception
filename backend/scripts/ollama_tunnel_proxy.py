@@ -1,7 +1,7 @@
 """Authenticated, narrow Ollama OpenAI-compatible proxy for Cloudflare Tunnel.
 
-Expose this proxy, not Ollama's port 11434. Only POST /v1/chat/completions
-is forwarded, and every request must carry the configured Bearer token.
+Expose this proxy, not Ollama's port 11434. Only POST /v1/chat/completions and /api/embed
+are forwarded, and every request must carry the configured Bearer token.
 """
 from __future__ import annotations
 
@@ -40,7 +40,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:
-        if self.path != "/v1/chat/completions":
+        allowed_paths = {
+            "/v1/chat/completions": os.getenv(
+                "OLLAMA_CHAT_COMPLETIONS_URL",
+                "http://127.0.0.1:11434/v1/chat/completions",
+            ),
+            "/api/embed": os.getenv(
+                "OLLAMA_EMBED_URL",
+                "http://127.0.0.1:11434/api/embed",
+            ),
+        }
+        upstream_url = allowed_paths.get(self.path)
+        if upstream_url is None:
             self._json(404, {"error": "not_found"})
             return
         if not TOKEN:
@@ -68,10 +79,11 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(parsed, dict):
             self._json(400, {"error": "invalid_request"})
             return
-        # Keep the local Ollama request non-streaming; the backend expects JSON.
-        parsed["stream"] = False
+        # Keep chat requests non-streaming; Ollama's embed API is non-streaming.
+        if self.path == "/v1/chat/completions":
+            parsed["stream"] = False
         request = Request(
-            OLLAMA_URL,
+            upstream_url,
             data=json.dumps(parsed).encode(),
             headers={"Content-Type": "application/json"},
             method="POST",
