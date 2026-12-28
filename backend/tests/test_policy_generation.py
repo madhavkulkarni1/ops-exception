@@ -29,7 +29,7 @@ def _evidence() -> list[dict]:
 
 def test_parse_answer_resolves_only_allowlisted_citations() -> None:
     result = _parse_answer(
-        '{"answer":"Invoices above tolerance require review [E1].","evidence_ids":["E1"]}',
+        '{"answer":"Invoices above tolerance require review [E1].","evidence_ids":["E1"],"insufficient_evidence":false}',
         _evidence(),
         "test-model",
     )
@@ -112,3 +112,25 @@ def test_generation_requires_model_when_retrieval_has_evidence(monkeypatch) -> N
     monkeypatch.setattr(settings, "investigation_model_provider", None)
     with pytest.raises(PolicyGenerationUnavailable, match="not configured"):
         generate_policy_answer("What is the policy?", _evidence())
+
+
+
+def test_model_can_abstain_when_retrieved_chunks_are_not_relevant() -> None:
+    result = _parse_answer(
+        '{"answer":"The retrieved passages do not specify this approval rule.","evidence_ids":[],"insufficient_evidence":true}',
+        _evidence(),
+        "test-model",
+    )
+
+    assert result["insufficient_evidence"] is True
+    assert result["citations"] == []
+    assert result["status"] == "insufficient_evidence"
+
+
+def test_insufficient_answer_cannot_include_citations() -> None:
+    with pytest.raises(PolicyGenerationError, match="cannot cite"):
+        _parse_answer(
+            '{"answer":"No evidence [E1].","evidence_ids":[],"insufficient_evidence":true}',
+            _evidence(),
+            "test-model",
+        )
