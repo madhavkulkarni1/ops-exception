@@ -40,6 +40,23 @@ def test_parse_answer_resolves_only_allowlisted_citations() -> None:
     assert result["status"] == "answered"
 
 
+def test_parse_answer_accepts_qwen_reasoning_and_json_wrappers() -> None:
+    result = _parse_answer(
+        '<think>Let me inspect the policy evidence.</think>\\n'
+        'Here is the requested result:\\n'
+        '```json\\n'
+        '{"answer":"Invoices above tolerance require procurement review [E1].",'
+        '"evidence_ids":["E1"],"insufficient_evidence":false}'
+        '\\n```',
+        _evidence(),
+        "qwen3.5:4b-fast",
+    )
+
+    assert result["status"] == "answered"
+    assert "Accounts Payable Policy v2.0" in result["answer"]
+    assert result["citations"][0]["chunk_id"] == "pch_1"
+
+
 def test_parse_answer_rejects_fabricated_evidence_id() -> None:
     with pytest.raises(PolicyGenerationError, match="not retrieved"):
         _parse_answer(
