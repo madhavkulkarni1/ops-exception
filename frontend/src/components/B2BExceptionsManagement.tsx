@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ApiError, CurrentUser } from "@/lib/api/api";
 import { fetchB2BExceptions, updateB2BException } from "@/lib/api/b2b_extensions";
 import type { B2BExceptionItem } from "@/lib/api/b2b_extensions";
@@ -19,7 +19,7 @@ export default function B2BExceptionsManagement({
   const [severityFilter, setSeverityFilter] = useState("all");
   const [selectedId, setSelectedId] = useState("");
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
@@ -37,14 +37,14 @@ export default function B2BExceptionsManagement({
     } finally {
       setLoading(false);
     }
-  };
+  }, [statusFilter, severityFilter, onUnauthorized]);
 
   const handleUpdate = async (id: string, payload: any) => {
     setLoading(true);
     setError("");
     try {
       await updateB2BException(id, payload);
-      void load();
+      await load();
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         onUnauthorized();
@@ -58,7 +58,7 @@ export default function B2BExceptionsManagement({
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [load]);
 
   return (
     <div>
@@ -68,14 +68,14 @@ export default function B2BExceptionsManagement({
           <p>Procurement and distribution exceptions (distinct from invoice workflow exceptions).</p>
         </div>
         <div style={{ marginBottom: 12 }}>
-          <select aria-label="Status filter" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); void load(); }}>
+          <select aria-label="Status filter" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="all">All statuses</option>
             <option value="open">Open</option>
             <option value="in_progress">In progress</option>
             <option value="resolved">Resolved</option>
             <option value="dismissed">Dismissed</option>
           </select>
-          <select aria-label="Severity filter" value={severityFilter} onChange={(e) => { setSeverityFilter(e.target.value); void load(); }}>
+          <select aria-label="Severity filter" value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)}>
             <option value="all">All severities</option>
             <option value="low">Low</option>
             <option value="medium">Medium</option>
