@@ -97,6 +97,7 @@ def test_generation_calls_configured_chat_endpoint_with_bearer_token(monkeypatch
     def fake_urlopen(request, timeout):
         assert request.full_url == "https://llm.example/v1/chat/completions"
         assert request.get_header("Authorization") == "Bearer test-secret"
+        assert json.loads(request.data)["reasoning_effort"] == "none"
         assert timeout == settings.investigation_timeout_seconds
         return FakeResponse()
 
