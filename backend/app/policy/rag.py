@@ -3,6 +3,8 @@ import hashlib
 import json
 import logging
 import math
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -66,8 +68,38 @@ def _embedder() -> Any:
 
 
 def _embed_sync(texts: list[str]) -> list[list[float]]:
-    vectors = _embedder().embed(texts)
-    return [vector.tolist() if hasattr(vector, "tolist") else list(vector) for vector in vectors]
+    """Create vectors with the configured provider for both ingestion and search."""
+    provider = settings.policy_embedding_provider.strip().lower()
+    if provider == "fastembed":
+        vectors = _embedder().embed(texts)
+        return [vector.tolist() if hasattr(vector, "tolist") else list(vector) for vector in vectors]
+    if provider != "ollama":
+        raise PolicyRAGError(f"Unsupported policy embedding provider: {provider}")
+
+    base_url = (settings.policy_embedding_base_url or "").strip().rstrip("/")
+    if not base_url:
+        raise PolicyRAGError("POLICY_EMBEDDING_BASE_URL is required for the Ollama provider.")
+    payload = json.dumps({"model": settings.policy_embedding_model, "input": texts}).encode()
+    headers = {"Content-Type": "application/json"}
+    if settings.policy_embedding_api_key:
+        headers["Authorization"] = f"Bearer {settings.policy_embedding_api_key.get_secret_value()}"
+    request = urllib.request.Request(
+        f"{base_url}/api/embed", data=payload, headers=headers, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=settings.policy_embedding_timeout_seconds) as response:
+            result = json.loads(response.read())
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        raise PolicyRAGError("Ollama embedding service is unavailable or returned invalid JSON.") from exc
+    vectors = result.get("embeddings") if isinstance(result, dict) else None
+    if not isinstance(vectors, list) or len(vectors) != len(texts):
+        raise PolicyRAGError("Ollama returned an incomplete embedding batch.")
+    normalized: list[list[float]] = []
+    for vector in vectors:
+        if not isinstance(vector, list) or not vector:
+            raise PolicyRAGError("Ollama returned an invalid embedding vector.")
+        normalized.append([float(value) for value in vector])
+    return normalized
 
 
 def _validate_embedding_dimensions(vector: list[float]) -> None:
