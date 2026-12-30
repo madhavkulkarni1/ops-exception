@@ -579,7 +579,7 @@ def _field_check(
     field: str,
     expected: object,
     actual: object,
-    tolerance: Decimal = Decimal("0"),
+    tolerance: Decimal = Decimal(0),
     *,
     informational: bool = False,
     note: str | None = None,
@@ -742,8 +742,8 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
                 )
             ).all()
             for gl in grn_lines:
-                grn_qty_by_sku[gl.sku] = grn_qty_by_sku.get(gl.sku, Decimal("0")) + (
-                    gl.accepted_qty or Decimal("0")
+                grn_qty_by_sku[gl.sku] = grn_qty_by_sku.get(gl.sku, Decimal(0)) + (
+                    gl.accepted_qty or Decimal(0)
                 )
 
     # Expected header amounts are computed from the PO lines for the quantities
