@@ -199,6 +199,28 @@ async def upload_invoice_pdf(
         raise DomainError(title="Bad Request", detail="PDF is empty or too large.", status_code=400)
     pdf_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
     safe_filename = Path(redact_text(filename or "invoice.pdf")).name[:255]
+    idem_value = hashlib.sha256(f"{tenant_id}|{pdf_sha256}|{safe_filename}".encode()).hexdigest()
+    existing_key = await session.scalar(
+        select(IdempotencyKey).where(
+            IdempotencyKey.tenant_id == tenant_id,
+            IdempotencyKey.scope == _INTAKE_SCOPE,
+            IdempotencyKey.key_value == idem_value,
+        )
+    )
+    if existing_key is not None:
+        existing_draft = await session.scalar(
+            select(InvoiceExtraction).where(
+                InvoiceExtraction.id == existing_key.resource_id,
+                InvoiceExtraction.tenant_id == tenant_id,
+            )
+        )
+        if existing_draft is None:
+            raise DomainError(
+                title="Conflict",
+                detail="Invoice upload idempotency record is inconsistent.",
+                status_code=409,
+            )
+        return _serialize_draft(existing_draft)
 
     try:
         draft = await extract_invoice_document(pdf_bytes)
@@ -251,7 +273,6 @@ async def upload_invoice_pdf(
         supplier_name=supplier_name,
     )
     all_warnings = list(dict.fromkeys(draft.warnings + dup_warnings))
-    idem_value = hashlib.sha256(f"{tenant_id}|{pdf_sha256}|{safe_filename}".encode()).hexdigest()
     extraction = InvoiceExtraction(
         id=new_id("iext"),
         tenant_id=tenant_id,
