@@ -230,10 +230,10 @@ def upgrade_sqlite_schema(connection: Connection) -> dict[str, list[str]]:
             # the newly added column with the real timestamp for existing rows.
             timestamp_backfill = False
             if connection.dialect.name == "sqlite" and re.search(
-                r"\\bDEFAULT\\s+CURRENT_TIMESTAMP\\b", column_ddl, re.IGNORECASE
+                r"\bDEFAULT\s+CURRENT_TIMESTAMP\b", column_ddl, re.IGNORECASE
             ):
                 column_ddl = re.sub(
-                    r"\\bDEFAULT\\s+CURRENT_TIMESTAMP\\b",
+                    r"\bDEFAULT\s+CURRENT_TIMESTAMP\b",
                     "DEFAULT '1970-01-01 00:00:00'",
                     column_ddl,
                     flags=re.IGNORECASE,
