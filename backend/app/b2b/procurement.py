@@ -6,12 +6,15 @@ never interchangeable.
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.b2b.business_rag import index_purchase_order_from_db
+from app.b2b.numbering import allocate_po_number
 from app.b2b.schemas import (
     CustomerInvoiceIn,
     DeliveryIn,
@@ -39,7 +42,9 @@ from app.shared.models import (
     Vendor,
     new_id,
 )
+from app.shared.ollama import OllamaClientError
 
+logger = logging.getLogger("opsexception.procurement")
 _MONEY = Decimal("0.01")
 _QTY = Decimal("0.001")
 
@@ -94,16 +99,33 @@ def _validate_skus(skus: list[str]) -> None:
         raise DomainError(title="Bad Request", detail="Duplicate SKU in document lines.", status_code=400)
 
 
-async def create_purchase_order(
-    session: AsyncSession, *, tenant_id: str, actor: str, payload: PurchaseOrderIn
-) -> PurchaseOrder:
-    vendor = await resolve_vendor(session, tenant_id=tenant_id, ref=payload.vendor)
-    _validate_skus([line.sku for line in payload.lines])
+def _validate_po_lines(lines: list) -> None:
+    seen: set[str] = set()
+    for index, line in enumerate(lines, start=1):
+        if line.sku is not None and line.sku not in PRODUCT_SKUS:
+            raise DomainError(
+                title="Bad Request", detail=f"Unknown SKU: {redact_text(line.sku)}.", status_code=400
+            )
+        if not line.sku and not (line.item_code and line.description):
+            raise DomainError(
+                title="Bad Request",
+                detail=f"PO line {index} requires a catalog SKU or an item code plus description.",
+                status_code=400,
+            )
+        key = line.sku or line.item_code
+        if key in seen:
+            raise DomainError(title="Bad Request", detail="Duplicate item in PO lines.", status_code=400)
+        seen.add(key)
 
+
+def _po_line_records(
+    *, tenant_id: str, po_id: str, payload: PurchaseOrderIn
+) -> tuple[list[PurchaseOrderLine], Decimal, Decimal, Decimal]:
+    """Compute authoritative line amounts and PO totals (never from the client)."""
     subtotal = Decimal("0.00")
     tax_amount = Decimal("0.00")
     lines: list[PurchaseOrderLine] = []
-    for item in payload.lines:
+    for line_number, item in enumerate(payload.lines, start=1):
         line_subtotal = _money(item.ordered_qty * item.unit_price)
         line_tax = _money(line_subtotal * item.tax_rate / Decimal(100))
         subtotal += line_subtotal
@@ -111,7 +133,10 @@ async def create_purchase_order(
         lines.append(
             PurchaseOrderLine(
                 tenant_id=tenant_id,
+                po_id=po_id,
+                line_number=line_number,
                 sku=item.sku,
+                item_code=item.item_code or item.sku,
                 description=item.description,
                 ordered_qty=_qty(item.ordered_qty),
                 unit_price=_money(item.unit_price),
@@ -119,34 +144,67 @@ async def create_purchase_order(
                 line_subtotal=line_subtotal,
                 line_tax=line_tax,
                 line_total=line_subtotal + line_tax,
+                delivery_date=item.delivery_date,
             )
         )
-    total = subtotal + tax_amount
-    po = PurchaseOrder(
-        id=new_id("po"),
-        tenant_id=tenant_id,
-        po_number=payload.po_number,
-        vendor_id=vendor.id,
-        entity_id=vendor.id,
-        authorized_amount=total,
-        subtotal=subtotal,
-        tax_amount=tax_amount,
-        total_amount=total,
-        currency=payload.currency,
-        status="open",
-        order_date=payload.order_date,
-        expected_date=payload.expected_date,
-        notes=redact_text(payload.notes),
-    )
-    for line in lines:
-        line.po_id = po.id
-    session.add(po)
-    session.add_all(lines)
-    try:
-        await session.flush()
-    except IntegrityError as exc:
-        await session.rollback()
-        raise DomainError(title="Conflict", detail="Purchase order number already exists.", status_code=409) from exc
+    return lines, subtotal, tax_amount, subtotal + tax_amount
+
+
+async def create_purchase_order(
+    session: AsyncSession, *, tenant_id: str, actor: str, payload: PurchaseOrderIn
+) -> PurchaseOrder:
+    vendor = await resolve_vendor(session, tenant_id=tenant_id, ref=payload.vendor)
+    _validate_po_lines(payload.lines)
+    vendor_label = vendor.entity_code or vendor.name
+
+    # Server-generated numbers are allocated atomically and retried on rare DB
+    # collisions; explicit numbers are rejected on conflict without silent reuse.
+    po: PurchaseOrder | None = None
+    lines: list[PurchaseOrderLine] = []
+    for attempt in range(3):
+        po_number = (
+            payload.po_number.strip() if payload.po_number else await allocate_po_number(session)
+        )
+        po_id = new_id("po")
+        lines, subtotal, tax_amount, total = _po_line_records(
+            tenant_id=tenant_id, po_id=po_id, payload=payload
+        )
+        po = PurchaseOrder(
+            id=po_id,
+            tenant_id=tenant_id,
+            po_number=po_number,
+            vendor_id=vendor.id,
+            entity_id=vendor.id,
+            authorized_amount=total,
+            subtotal=subtotal,
+            tax_amount=tax_amount,
+            total_amount=total,
+            currency=payload.currency,
+            status=payload.status,
+            order_date=payload.order_date,
+            expected_date=payload.expected_date,
+            notes=redact_text(payload.notes),
+        )
+        session.add(po)
+        session.add_all(lines)
+        try:
+            async with session.begin_nested():
+                await session.flush()
+            break
+        except IntegrityError as exc:
+            if payload.po_number:
+                raise DomainError(
+                    title="Conflict", detail="Purchase order number already exists.", status_code=409
+                ) from exc
+            po = None
+            lines = []
+            if attempt == 2:
+                raise DomainError(
+                    title="Conflict",
+                    detail="Could not allocate a unique purchase order number.",
+                    status_code=409,
+                ) from exc
+    assert po is not None
 
     session.add(
         AuditEvent(
@@ -156,8 +214,48 @@ async def create_purchase_order(
             entity_id=po.id,
             action="purchase_order_created",
             detail_redacted=redact_text(
-                f"Created PO {po.po_number} for vendor {vendor.entity_code or vendor.name}."
+                f"Created PO {po.po_number} ({po.status}) for vendor {vendor_label}."
             ),
+        )
+    )
+    await session.commit()
+    await session.refresh(po)
+    try:
+        await index_purchase_order_from_db(session, tenant_id=tenant_id, po_id=po.id)
+    except OllamaClientError as exc:
+        # RAG indexing must not fail the transactional PO creation.
+        logger.warning("PO RAG indexing unavailable: %s", exc)
+    return po
+
+
+async def set_purchase_order_status(
+    session: AsyncSession, *, tenant_id: str, actor: str, po_id: str, status: str
+) -> PurchaseOrder:
+    """Manual status transition: draft -> open only; never auto-approves from LLM output."""
+    if status not in ("draft", "open"):
+        raise DomainError(title="Bad Request", detail="Unsupported manual PO status.", status_code=400)
+    po = await session.scalar(
+        select(PurchaseOrder).where(PurchaseOrder.id == po_id, PurchaseOrder.tenant_id == tenant_id)
+    )
+    if po is None:
+        raise DomainError(title="Not Found", detail="Purchase order not found.", status_code=404)
+    if po.status == status:
+        return po
+    if po.status != "draft" or status != "open":
+        raise DomainError(
+            title="Conflict",
+            detail=f"Cannot transition PO from {po.status} to {status} manually.",
+            status_code=409,
+        )
+    po.status = "open"
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id,
+            actor=actor,
+            entity_type="purchase_order",
+            entity_id=po.id,
+            action="purchase_order_opened",
+            detail_redacted=redact_text(f"Manually opened PO {po.po_number}."),
         )
     )
     await session.commit()
