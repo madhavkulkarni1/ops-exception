@@ -260,6 +260,10 @@ async def set_purchase_order_status(
     )
     await session.commit()
     await session.refresh(po)
+    try:
+        await index_purchase_order_from_db(session, tenant_id=tenant_id, po_id=po.id)
+    except OllamaClientError as exc:
+        logger.warning("PO RAG refresh unavailable after status change: %s", exc)
     return po
 
 
@@ -368,6 +372,10 @@ async def create_goods_receipt(
     )
     await session.commit()
     await session.refresh(grn)
+    try:
+        await index_purchase_order_from_db(session, tenant_id=tenant_id, po_id=po.id)
+    except OllamaClientError as exc:
+        logger.warning("PO RAG refresh unavailable after GRN: %s", exc)
     return grn
 
 
