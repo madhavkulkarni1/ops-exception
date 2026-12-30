@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
 from auth_helpers import login_client, seed_user
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -113,8 +113,6 @@ async def _register_invoice(
         tax_amount=tax_amount,
         total=total,
     )
-    import base64
-
     resp = await client.post(
         "/v1/b2b/supplier-invoices",
         json={
