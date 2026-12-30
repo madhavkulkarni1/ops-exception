@@ -1,4 +1,4 @@
-"""Switch policy embeddings to local BGE-small vectors.
+﻿"""Switch policy embeddings to local BGE-small vectors.
 
 Revision ID: 0005_local_policy_embeddings
 Revises: 0004_policy_rag

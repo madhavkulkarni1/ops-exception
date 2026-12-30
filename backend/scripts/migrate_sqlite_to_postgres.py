@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -52,6 +53,7 @@ MIGRATION_TABLES = [
     "users",
     "policy_documents",
     "policy_chunks",
+    "business_rag_chunks_768",
     "tenant_memberships",
     "products",
     "distributors",
@@ -61,6 +63,7 @@ MIGRATION_TABLES = [
     "goods_receipts",
     "goods_receipt_lines",
     "invoice_documents",
+    "invoice_extractions",
     "invoices",
     "invoice_lines",
     "invoice_corrections",
@@ -76,6 +79,7 @@ MIGRATION_TABLES = [
     "exception_records",
     "ingestion_jobs",
     "bill_number_counter",
+    "po_number_counter",
     "approval_tasks",
     "idempotency_keys",
     "outbox_messages",
@@ -87,6 +91,7 @@ MIGRATION_TABLES = [
 # again in the new environment.
 SKIPPED_AUTH_TABLES = ["user_sessions", "refresh_tokens"]
 SKIPPED_SYSTEM_TABLES = ["alembic_version"]
+COUNTER_TABLES = ("bill_number_counter", "po_number_counter")
 
 _UNSUPPORTED = object()
 
@@ -194,6 +199,10 @@ def _missing_column_default(column) -> Any:
         "CURRENT_DATE",
         "CURRENT_TIME",
     }:
+        # Legacy SQLite tables may predate updated_at. Materialize the
+        # timestamp default once in the snapshot rather than rejecting rows.
+        if isinstance(column.type, DateTime) and parsed.upper() == "CURRENT_TIMESTAMP":
+            return datetime.now(timezone.utc)
         return _UNSUPPORTED
     return _convert_value(column, parsed)
 
@@ -467,16 +476,21 @@ async def migrate(source: Path, target_url: str, *, dry_run: bool) -> int:
                     ).scalar_one()
                     if not count:
                         continue
-                    if name == "bill_number_counter":
+                    if name in COUNTER_TABLES:
+                        start = (
+                            settings.bill_number_sequence_start
+                            if name == "bill_number_counter"
+                            else settings.po_number_sequence_start
+                        )
                         rows = (
                             await conn.execute(
                                 text(
-                                    "SELECT id, next_value FROM bill_number_counter "
+                                    f"SELECT id, next_value FROM {_quote_identifier(name)} "
                                     "ORDER BY id"
                                 )
                             )
                         ).all()
-                        seed_rows = [(1, settings.bill_number_sequence_start)]
+                        seed_rows = [(1, start)]
                         if [tuple(row) for row in rows] == seed_rows:
                             continue
                     non_empty.append(f"{name}={count}")
@@ -495,20 +509,19 @@ async def migrate(source: Path, target_url: str, *, dry_run: bool) -> int:
                     if not rows:
                         continue
                     table = Base.metadata.tables[name]
-                    if name == "bill_number_counter":
+                    if name in COUNTER_TABLES:
+                        quoted = _quote_identifier(name)
                         for row in rows:
                             existing = (
                                 await conn.execute(
-                                    text(
-                                        "SELECT 1 FROM bill_number_counter WHERE id = :id"
-                                    ),
+                                    text(f"SELECT 1 FROM {quoted} WHERE id = :id"),
                                     {"id": row["id"]},
                                 )
                             ).scalar_one_or_none()
                             if existing:
                                 await conn.execute(
                                     text(
-                                        "UPDATE bill_number_counter "
+                                        f"UPDATE {quoted} "
                                         "SET next_value = :next_value WHERE id = :id"
                                     ),
                                     {
@@ -524,14 +537,12 @@ async def migrate(source: Path, target_url: str, *, dry_run: bool) -> int:
                 mismatches = []
                 for name in tables_to_copy:
                     table_snapshot = snapshot.tables[name]
-                    if name == "bill_number_counter":
+                    if name in COUNTER_TABLES:
+                        quoted = _quote_identifier(name)
                         for row in table_snapshot.rows:
                             actual = (
                                 await conn.execute(
-                                    text(
-                                        "SELECT next_value FROM bill_number_counter "
-                                        "WHERE id = :id"
-                                    ),
+                                    text(f"SELECT next_value FROM {quoted} WHERE id = :id"),
                                     {"id": row["id"]},
                                 )
                             ).scalar_one_or_none()
@@ -559,9 +570,9 @@ async def migrate(source: Path, target_url: str, *, dry_run: bool) -> int:
                         print("  " + item)
                     return 1
 
-                # Keep PostgreSQL bill numbering ahead of all copied bill numbers.
-                # The sequence is non-transactional, so change it only on a real copy.
-                next_sequence = settings.bill_number_sequence_start
+                # Keep PostgreSQL sequences ahead of all copied numbers.
+                # Sequences are non-transactional, so change them only on a real copy.
+                next_bill_sequence = settings.bill_number_sequence_start
                 invoice_snapshot = snapshot.tables.get("invoices")
                 if invoice_snapshot is not None:
                     bill_numbers = [
@@ -570,44 +581,62 @@ async def migrate(source: Path, target_url: str, *, dry_run: bool) -> int:
                         if row.get("bill_number") is not None
                     ]
                     if bill_numbers:
-                        next_sequence = max(next_sequence, max(bill_numbers) + 1)
-                counter_snapshot = snapshot.tables.get("bill_number_counter")
-                if counter_snapshot is not None and counter_snapshot.rows:
-                    next_sequence = max(
-                        next_sequence,
-                        max(int(row["next_value"]) for row in counter_snapshot.rows),
+                        next_bill_sequence = max(next_bill_sequence, max(bill_numbers) + 1)
+                bill_counter = snapshot.tables.get("bill_number_counter")
+                if bill_counter is not None and bill_counter.rows:
+                    next_bill_sequence = max(
+                        next_bill_sequence,
+                        max(int(row["next_value"]) for row in bill_counter.rows),
                     )
+
+                next_po_sequence = settings.po_number_sequence_start
+                po_snapshot = snapshot.tables.get("purchase_orders")
+                if po_snapshot is not None:
+                    po_numbers = []
+                    for row in po_snapshot.rows:
+                        match = re.search(r"(\d+)$", str(row.get("po_number") or ""))
+                        if match:
+                            po_numbers.append(int(match.group(1)))
+                    if po_numbers:
+                        next_po_sequence = max(next_po_sequence, max(po_numbers) + 1)
+                po_counter = snapshot.tables.get("po_number_counter")
+                if po_counter is not None and po_counter.rows:
+                    next_po_sequence = max(
+                        next_po_sequence,
+                        max(int(row["next_value"]) for row in po_counter.rows),
+                    )
+                sequence_targets = [
+                    ("global_bill_number_seq", settings.bill_number_sequence_start, next_bill_sequence),
+                    ("global_po_number_seq", settings.po_number_sequence_start, next_po_sequence),
+                ]
 
                 if dry_run:
                     await transaction.rollback()
                     print("Dry run complete. All rows verified and rolled back.")
-                    if next_sequence > settings.bill_number_sequence_start:
-                        print(
-                            "Dry run: global_bill_number_seq would be set to "
-                            f"{next_sequence} on a real copy."
-                        )
+                    for seq_name, start, value in sequence_targets:
+                        if value > start:
+                            print(
+                                f"Dry run: {seq_name} would be set to {value} on a real copy."
+                            )
                 else:
-                    if next_sequence > settings.bill_number_sequence_start:
+                    for seq_name, start, value in sequence_targets:
+                        if value <= start:
+                            continue
                         has_sequence = (
                             await conn.execute(
                                 text(
                                     "SELECT 1 FROM pg_class "
-                                    "WHERE relname = 'global_bill_number_seq' "
-                                    "AND relkind = 'S'"
-                                )
+                                    "WHERE relname = :name AND relkind = 'S'"
+                                ),
+                                {"name": seq_name},
                             )
                         ).scalar_one_or_none()
                         if has_sequence:
                             await conn.execute(
-                                text(
-                                    "SELECT setval('global_bill_number_seq', :value, false)"
-                                ),
-                                {"value": next_sequence},
+                                text(f"SELECT setval('{seq_name}', :value, false)"),
+                                {"value": value},
                             )
-                            print(
-                                "global_bill_number_seq set to "
-                                f"{next_sequence}."
-                            )
+                            print(f"{seq_name} set to {value}.")
                     await transaction.commit()
                     print("Migration complete. Row counts verified:")
                 for name in tables_to_copy:

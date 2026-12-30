@@ -38,20 +38,45 @@ class Settings(BaseSettings):
     amount_drift_tolerance_pct: Decimal = Decimal("5.00")
     bank_fingerprint_salt: str = "ops_exception_dev_salt"
     graph_recursion_limit: int = 12
-    policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
-    policy_embedding_dimensions: int = 384
 
-    # Optional local advisory investigation model (e.g. Ollama OpenAI-compatible
-    # endpoint). No provider is configured by default, so the deterministic
-    # investigation behavior is retained without external API credits.
+    # Optional local advisory investigation model.
     investigation_model_provider: str | None = None
     investigation_model_base_url: str | None = None
     investigation_model_name: str | None = None
     investigation_timeout_seconds: float = 10.0
+    openai_api_key: SecretStr | None = None
+    openai_embedding_model: str = "text-embedding-3-small"
+    openai_chat_model: str = "gpt-4.1-mini"
+    policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
+    policy_embedding_dimensions: int = 384
+
+    # Local Ollama embeddings and authenticated chat proxy.
+    # Embeddings use `/api/embed` with the 768-dimensional nomic-embed-text model.
+    # Chat uses the narrow authenticated proxy (`POST /v1/chat/completions`).
+    ollama_embed_base_url: str = "http://127.0.0.1:11434"
+    ollama_embed_model: str = "nomic-embed-text:latest"
+    ollama_embed_model_id: str = "0a109f422b47"
+    ollama_embed_dimensions: int = 768
+    ollama_embed_token: SecretStr | None = None
+    ollama_chat_base_url: str = "http://127.0.0.1:11435"
+    ollama_chat_model: str = "qwen3.5:4b-fast"
+    ollama_chat_token: SecretStr | None = None
+    ollama_timeout_seconds: float = 30.0
+    ollama_chat_timeout_seconds: float = 90.0
+
+    # General PDF invoice extraction: deterministic first, OCR for scans,
+    # optional LLM only for ambiguous/missing fields.
+    ocr_enabled: bool = True
+    ocr_dpi: int = 200
+    ocr_language: str = "eng"
+    tesseract_cmd: str | None = None
+    invoice_llm_fallback_enabled: bool = True
+    invoice_min_text_chars_per_page: int = 40
 
     # B2B procurement, document storage, three-way matching and monitoring.
     document_storage_dir: Path = (BACKEND_DIR / "documents").resolve()
     bill_number_sequence_start: int = 1001
+    po_number_sequence_start: int = 1
     match_qty_tolerance: Decimal = Decimal("0.000")
     match_price_tolerance: Decimal = Decimal("0.01")
     match_tax_rate_tolerance: Decimal = Decimal("0.001")
@@ -80,9 +105,13 @@ class Settings(BaseSettings):
         "bootstrap_admin_email",
         "bootstrap_admin_password",
         "checkpoint_database_url",
+        "openai_api_key",
         "investigation_model_provider",
         "investigation_model_base_url",
         "investigation_model_name",
+        "ollama_embed_token",
+        "ollama_chat_token",
+        "tesseract_cmd",
         mode="before",
     )
     @classmethod

@@ -4,16 +4,23 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import Identity, require_permission
+from app.b2b.business_rag import business_rag_query
+from app.b2b.invoice_intake import (
+    commit_extraction_draft,
+    get_extraction_draft,
+    update_extraction_draft,
+    upload_invoice_pdf,
+)
 from app.b2b.invoice_registration import (
     correct_supplier_invoice,
     register_supplier_invoice,
 )
-from app.b2b.matching import match_invoice
+from app.b2b.matching import build_invoice_comparison, match_invoice
 from app.b2b.operations import (
     dashboard_kpis,
     distributor_profile,
@@ -28,8 +35,10 @@ from app.b2b.procurement import (
     create_goods_receipt,
     create_purchase_order,
     create_sales_order,
+    set_purchase_order_status,
 )
 from app.b2b.schemas import (
+    BusinessRAGQueryIn,
     CustomerInvoiceIn,
     DeliveryIn,
     DocumentVerificationIn,
@@ -37,7 +46,9 @@ from app.b2b.schemas import (
     ExceptionUpdateIn,
     GoodsReceiptIn,
     InvoiceCorrectionIn,
+    InvoiceExtractionReviewIn,
     PurchaseOrderIn,
+    PurchaseOrderStatusIn,
     SalesOrderIn,
     SupplierInvoiceIn,
     VendorCreateIn,
@@ -59,6 +70,7 @@ from app.b2b.vendors import (
     vendor_performance,
     vendor_transactions,
 )
+from app.shared.config import settings
 from app.shared.database import get_db_session
 from app.shared.errors import DomainError
 from app.shared.models import (
@@ -327,19 +339,101 @@ async def post_purchase_order(
         "subtotal": _money(po.subtotal),
         "tax_amount": _money(po.tax_amount),
         "total_amount": _money(po.total_amount),
+        "order_date": po.order_date.isoformat() if po.order_date else None,
+        "expected_date": po.expected_date.isoformat() if po.expected_date else None,
         "lines": [
             {
+                "line_number": line.line_number,
                 "sku": line.sku,
+                "item_code": line.item_code,
+                "description": line.description,
                 "ordered_qty": str(line.ordered_qty),
                 "accepted_qty": str(line.accepted_qty),
                 "rejected_qty": str(line.rejected_qty),
                 "unit_price": str(line.unit_price),
                 "tax_rate": str(line.tax_rate),
+                "subtotal": str(line.line_subtotal),
+                "line_tax": str(line.line_tax),
                 "line_total": str(line.line_total),
+                "delivery_date": line.delivery_date.isoformat() if line.delivery_date else None,
             }
-            for line in lines
+            for line in sorted(lines, key=lambda row: row.line_number or 0)
         ],
     }
+
+
+@router.get("/purchase-orders/{po_id}")
+async def get_purchase_order(
+    po_id: str,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:view")),
+) -> dict:
+    po = await session.scalar(
+        select(PurchaseOrder).where(
+            PurchaseOrder.id == po_id, PurchaseOrder.tenant_id == identity.tenant_id
+        )
+    )
+    if po is None:
+        raise DomainError(title="Not Found", detail="Purchase order not found.", status_code=404)
+    lines = (
+        await session.scalars(select(PurchaseOrderLine).where(PurchaseOrderLine.po_id == po.id))
+    ).all()
+    return {
+        "id": po.id,
+        "po_number": po.po_number,
+        "vendor_id": po.vendor_id,
+        "status": po.status,
+        "currency": po.currency,
+        "authorized_amount": _money(po.authorized_amount),
+        "subtotal": _money(po.subtotal),
+        "tax_amount": _money(po.tax_amount),
+        "total_amount": _money(po.total_amount),
+        "order_date": po.order_date.isoformat() if po.order_date else None,
+        "expected_date": po.expected_date.isoformat() if po.expected_date else None,
+        "notes": po.notes,
+        "lines": [
+            {
+                "line_number": line.line_number,
+                "sku": line.sku,
+                "item_code": line.item_code,
+                "description": line.description,
+                "ordered_qty": str(line.ordered_qty),
+                "unit_price": str(line.unit_price),
+                "tax_rate": str(line.tax_rate),
+                "line_total": str(line.line_total),
+                "delivery_date": line.delivery_date.isoformat() if line.delivery_date else None,
+            }
+            for line in sorted(lines, key=lambda row: row.line_number or 0)
+        ],
+    }
+
+
+@router.post("/purchase-orders/{po_id}/status")
+async def post_purchase_order_status(
+    po_id: str,
+    payload: PurchaseOrderStatusIn,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:manage")),
+) -> dict:
+    po = await set_purchase_order_status(
+        session, tenant_id=identity.tenant_id, actor=identity.email, po_id=po_id, status=payload.status
+    )
+    return {"id": po.id, "po_number": po.po_number, "status": po.status}
+
+
+@router.post("/rag/query")
+async def post_business_rag_query(
+    payload: BusinessRAGQueryIn,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:view")),
+) -> dict:
+    return await business_rag_query(
+        session,
+        tenant_id=identity.tenant_id,
+        question=payload.question,
+        limit=payload.limit,
+        entity_type=payload.entity_type,
+    )
 
 
 @router.get("/purchase-orders")
@@ -529,6 +623,67 @@ async def get_customer_invoices(
     ]
 
 
+@router.post("/invoice-uploads", status_code=status.HTTP_201_CREATED)
+async def post_invoice_upload(
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:manage")),
+) -> dict:
+    # Read at most one byte beyond the configured limit to avoid unbounded buffering.
+    pdf_bytes = await file.read(settings.max_upload_bytes + 1)
+    result = await upload_invoice_pdf(
+        session,
+        tenant_id=identity.tenant_id,
+        actor=identity.email,
+        pdf_bytes=pdf_bytes,
+        filename=file.filename,
+    )
+    return result
+
+
+@router.get("/invoice-uploads/{draft_id}")
+async def get_invoice_upload(
+    draft_id: str,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:view")),
+) -> dict:
+    return await get_extraction_draft(
+        session, tenant_id=identity.tenant_id, draft_id=draft_id
+    )
+
+
+@router.patch("/invoice-uploads/{draft_id}")
+async def patch_invoice_upload(
+    draft_id: str,
+    payload: InvoiceExtractionReviewIn,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:manage")),
+) -> dict:
+    return await update_extraction_draft(
+        session,
+        tenant_id=identity.tenant_id,
+        actor=identity.email,
+        draft_id=draft_id,
+        payload=payload,
+    )
+
+
+@router.post("/invoice-uploads/{draft_id}/commit")
+async def post_invoice_upload_commit(
+    draft_id: str,
+    payload: InvoiceExtractionReviewIn | None = None,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:manage")),
+) -> dict:
+    return await commit_extraction_draft(
+        session,
+        tenant_id=identity.tenant_id,
+        actor=identity.email,
+        draft_id=draft_id,
+        payload=payload,
+    )
+
+
 @router.post("/supplier-invoices", status_code=status.HTTP_201_CREATED)
 async def post_supplier_invoice(
     payload: SupplierInvoiceIn,
@@ -635,6 +790,14 @@ async def get_supplier_invoice(
         "subtotal": _money(invoice.subtotal),
         "tax_amount": _money(invoice.tax_amount),
         "currency": invoice.currency,
+        "invoice_date": invoice.invoice_date.isoformat() if invoice.invoice_date else None,
+        "due_date": invoice.due_date.isoformat() if invoice.due_date else None,
+        "supplier_gstin": invoice.supplier_gstin,
+        "buyer_name": invoice.buyer_name,
+        "buyer_gstin": invoice.buyer_gstin,
+        "extraction_confidence": (
+            str(invoice.extraction_confidence) if invoice.extraction_confidence else None
+        ),
         "status": invoice.status,
         "extraction_status": invoice.extraction_status,
         "validation_status": invoice.validation_status,
@@ -655,6 +818,12 @@ async def get_supplier_invoice(
             {
                 "line_number": line.line_number,
                 "sku": line.sku,
+                "item_code": line.item_code,
+                "description": line.description,
+                "extraction_confidence": (
+                    str(line.extraction_confidence) if line.extraction_confidence else None
+                ),
+                "page_refs": line.page_refs,
                 "quantity": str(line.quantity),
                 "unit_price": str(line.unit_price),
                 "tax_rate": str(line.tax_rate),
@@ -698,6 +867,47 @@ async def get_supplier_invoice(
             if match_result
             else None
         ),
+    }
+
+
+@router.get("/supplier-invoices/{invoice_id}/comparison")
+async def get_supplier_invoice_comparison(
+    invoice_id: str,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:view")),
+) -> dict:
+    """Structured PO-vs-invoice comparison with GRN context (read-only)."""
+    try:
+        return await build_invoice_comparison(
+            session, tenant_id=identity.tenant_id, invoice_id=invoice_id
+        )
+    except ValueError as exc:
+        raise DomainError(title="Not Found", detail=str(exc), status_code=404) from exc
+
+
+@router.get("/supplier-invoices/{invoice_id}/matching")
+async def get_supplier_invoice_matching(
+    invoice_id: str,
+    session: AsyncSession = Depends(get_db_session),
+    identity: Identity = Depends(require_permission("b2b:view")),
+) -> dict:
+    """Deterministic matching result plus the structured comparison."""
+    invoice = await session.scalar(
+        select(Invoice).where(Invoice.id == invoice_id, Invoice.tenant_id == identity.tenant_id)
+    )
+    if invoice is None:
+        raise DomainError(title="Not Found", detail="Supplier invoice not found.", status_code=404)
+    try:
+        comparison = await build_invoice_comparison(
+            session, tenant_id=identity.tenant_id, invoice_id=invoice.id
+        )
+    except ValueError as exc:
+        raise DomainError(title="Not Found", detail=str(exc), status_code=404) from exc
+    return {
+        "invoice_id": invoice.id,
+        "match_status": invoice.match_status,
+        "status": invoice.status,
+        "comparison": comparison,
     }
 
 

@@ -7,6 +7,14 @@ import type {
   VendorTransactions,
 } from "@/lib/vendors";
 
+export type {
+  VendorDocument,
+  VendorFilterValues,
+  VendorPerformance,
+  VendorProfile,
+  VendorTransactions,
+};
+
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 const CSRF_COOKIE = "opsex_csrf";
 
@@ -43,7 +51,7 @@ export class ApiError extends Error {
 }
 
 export interface InvoiceIngestionPayload {
-  idempotency_key: string;
+  idempotency_key?: string;
   invoice_number: string;
   vendor_name: string;
   po_number?: string | null;
@@ -494,6 +502,222 @@ export async function fetchVendorPerformance(vendorId: string): Promise<VendorPe
   return apiFetch<VendorPerformance>(
     `/v1/b2b/entities/vendors/${encodeURIComponent(vendorId)}/performance`
   );
+}
+
+export interface ProductItem {
+  id: string;
+  sku: string;
+  name: string;
+  is_active: boolean;
+}
+
+export interface PurchaseOrderLineInput {
+  sku?: string | null;
+  item_code?: string | null;
+  description?: string | null;
+  ordered_qty: string;
+  unit_price: string;
+  tax_rate: string;
+}
+
+export interface PurchaseOrderCreatePayload {
+  po_number?: string;
+  vendor: { id?: string; entity_code?: string };
+  currency: string;
+  status: "draft" | "open";
+  lines: PurchaseOrderLineInput[];
+}
+
+export interface PurchaseOrderSummary {
+  id: string;
+  po_number: string;
+  vendor_id: string;
+  status: string;
+  currency: string;
+  total_amount: string;
+}
+
+export interface PurchaseOrderDetail {
+  id: string;
+  po_number: string;
+  vendor_id: string;
+  status: string;
+  currency: string;
+  subtotal: string;
+  tax_amount: string;
+  total_amount: string;
+  lines: {
+    line_number: number;
+    sku: string | null;
+    item_code: string | null;
+    description: string | null;
+    ordered_qty: string;
+    unit_price: string;
+    tax_rate: string;
+    line_total: string;
+  }[];
+}
+
+export interface SupplierInvoiceSummary {
+  invoice_id: string;
+  bill_number: number | null;
+  supplier_invoice_number: string | null;
+  vendor_id: string | null;
+  po_id: string | null;
+  po_number: string | null;
+  amount: string;
+  currency: string;
+  status: string;
+  match_status: string | null;
+}
+
+export interface ComparisonFieldCheck {
+  field: string;
+  expected: string | null;
+  actual: string | null;
+  variance: string | null;
+  variance_percent: string | null;
+  tolerance: string | null;
+  matched: boolean | null;
+  note?: string;
+  expected_vendor_id?: string | null;
+  actual_vendor_id?: string | null;
+}
+
+export interface InvoiceComparison {
+  overall_status: "MATCHED" | "PARTIALLY_MATCHED" | "MISMATCHED" | "MISSING_PO" | "REQUIRES_REVIEW" | string;
+  comparison_status: string;
+  matched: boolean;
+  can_approve_payment: boolean;
+  matching_po_number: string | null;
+  invoice: {
+    invoice_id: string;
+    internal_invoice_id: string;
+    bill_number: number | null;
+    invoice_number: string;
+    supplier_invoice_number: string | null;
+    vendor_id: string | null;
+    vendor_name: string | null;
+    vendor_code: string | null;
+    po_number: string | null;
+    currency: string;
+    subtotal: string | null;
+    tax_amount: string | null;
+    grand_total: string;
+    status: string;
+    match_status: string | null;
+  };
+  purchase_order: {
+    po_id: string;
+    po_number: string;
+    vendor_id: string;
+    vendor_name: string | null;
+    currency: string;
+    subtotal: string | null;
+    tax_amount: string | null;
+    grand_total: string;
+    status: string;
+  } | null;
+  grn: {
+    status: string;
+    grn_ids: string[];
+    grn_numbers: string[];
+    accepted_qty_by_sku: Record<string, string>;
+  };
+  header_checks: ComparisonFieldCheck[];
+  line_comparisons: {
+    invoice_line_id: string;
+    po_line_id: string | null;
+    sku: string | null;
+    description: string | null;
+    invoiced_qty: string;
+    ordered_qty: string | null;
+    accepted_grn_qty: string | null;
+    checks: ComparisonFieldCheck[];
+    status: string;
+    reason_codes: string[];
+    severity: string;
+    recommended_action: string;
+  }[];
+  matched_fields: string[];
+  mismatched_fields: string[];
+  exceptions: {
+    id: string;
+    exception_type: string;
+    severity: string;
+    status: string;
+    summary_redacted: string;
+    po_id: string | null;
+    invoice_id: string | null;
+    grn_id: string | null;
+    sku: string | null;
+  }[];
+  links: {
+    invoice: string;
+    purchase_order: string | null;
+    exception: string;
+  };
+  summary: {
+    matched_fields: number;
+    mismatched_fields: number;
+    matched_field_names: string[];
+    mismatched_field_names: string[];
+    reason_codes: string[];
+    exception_types: string[];
+    severity: string;
+    recommended_action: string;
+  };
+}
+
+export async function fetchProducts(): Promise<ProductItem[]> {
+  return apiFetch<ProductItem[]>("/v1/b2b/products");
+}
+
+export async function fetchPurchaseOrders(): Promise<PurchaseOrderSummary[]> {
+  return apiFetch<PurchaseOrderSummary[]>("/v1/b2b/purchase-orders");
+}
+
+export async function fetchPurchaseOrder(poId: string): Promise<PurchaseOrderDetail> {
+  return apiFetch<PurchaseOrderDetail>(`/v1/b2b/purchase-orders/${encodeURIComponent(poId)}`);
+}
+
+export async function createPurchaseOrder(
+  payload: PurchaseOrderCreatePayload
+): Promise<PurchaseOrderDetail> {
+  return apiFetch<PurchaseOrderDetail>("/v1/b2b/purchase-orders", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function setPurchaseOrderStatus(
+  poId: string,
+  status: "draft" | "open"
+): Promise<{ id: string; po_number: string; status: string }> {
+  return apiFetch(`/v1/b2b/purchase-orders/${encodeURIComponent(poId)}/status`, {
+    method: "POST",
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function fetchSupplierInvoices(): Promise<SupplierInvoiceSummary[]> {
+  return apiFetch<SupplierInvoiceSummary[]>("/v1/b2b/supplier-invoices");
+}
+
+export async function fetchInvoiceComparison(invoiceId: string): Promise<InvoiceComparison> {
+  return apiFetch<InvoiceComparison>(
+    `/v1/b2b/supplier-invoices/${encodeURIComponent(invoiceId)}/comparison`
+  );
+}
+
+export async function matchSupplierInvoice(invoiceId: string): Promise<{
+  status: string;
+  reason_codes: string[];
+  comparison: InvoiceComparison;
+}> {
+  return apiFetch(`/v1/b2b/supplier-invoices/${encodeURIComponent(invoiceId)}/match`, {
+    method: "POST",
+  });
 }
 
 export async function downloadVendorDocument(vendorId: string, documentId: string): Promise<Blob> {

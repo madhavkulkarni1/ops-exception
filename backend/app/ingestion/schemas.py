@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, Field
 class InvoiceIngestionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    idempotency_key: str = Field(..., min_length=4, max_length=128)
+    # Optional for backward compat; server generates when omitted.
+    idempotency_key: str | None = Field(default=None, min_length=4, max_length=128)
     invoice_number: str = Field(..., min_length=1, max_length=64)
     vendor_name: str = Field(..., min_length=1, max_length=200)
     po_number: str | None = Field(default=None, max_length=64)

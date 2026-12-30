@@ -2,8 +2,9 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class StrictModel(BaseModel):
@@ -16,29 +17,45 @@ class PartyRef(StrictModel):
 
 
 class PurchaseOrderLineIn(StrictModel):
-    sku: str
+    sku: str | None = Field(default=None, max_length=32)
+    item_code: str | None = Field(default=None, max_length=64)
     ordered_qty: Decimal = Field(gt=0)
     unit_price: Decimal = Field(ge=0)
     tax_rate: Decimal = Field(ge=0, le=100, default=Decimal("0.000"))
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=255)
+    delivery_date: datetime | None = None
 
 
 class PurchaseOrderIn(StrictModel):
-    po_number: str = Field(min_length=1, max_length=64)
+    po_number: str | None = Field(default=None, min_length=1, max_length=64)
     vendor: PartyRef
     currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
     order_date: datetime | None = None
     expected_date: datetime | None = None
     notes: str | None = None
+    status: Literal["draft", "open"] = "open"
     lines: list[PurchaseOrderLineIn] = Field(min_length=1, max_length=50)
 
 
+class PurchaseOrderStatusIn(StrictModel):
+    status: Literal["draft", "open"]
+
+
 class GoodsReceiptLineIn(StrictModel):
-    sku: str
+    sku: str | None = Field(default=None, max_length=32)
+    item_code: str | None = Field(default=None, max_length=64)
     received_qty: Decimal = Field(ge=0)
     accepted_qty: Decimal = Field(ge=0)
     rejected_qty: Decimal = Field(ge=0)
     notes: str | None = None
+
+    @model_validator(mode="after")
+    def require_item_identity(self):
+        if not (self.sku and self.sku.strip()) and not (
+            self.item_code and self.item_code.strip()
+        ):
+            raise ValueError("A goods receipt line requires a SKU or item code.")
+        return self
 
 
 class GoodsReceiptIn(StrictModel):
@@ -165,3 +182,42 @@ class EntityDocumentIn(StrictModel):
 class DocumentVerificationIn(StrictModel):
     verification_status: str = Field(pattern=r"^(pending_review|verified|rejected)$")
     note: str | None = Field(default=None, max_length=500)
+
+
+class ExtractionFieldReview(StrictModel):
+    value: str | None = Field(default=None, max_length=255)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    method: str = Field(default="manual", max_length=32)
+    page_refs: list[int] = Field(default_factory=list, max_length=100)
+    evidence: str | None = Field(default=None, max_length=255)
+
+
+class ExtractionLineReview(StrictModel):
+    line_number: int = Field(gt=0)
+    sku: str | None = Field(default=None, max_length=32)
+    item_code: str | None = Field(default=None, max_length=64)
+    description: ExtractionFieldReview = Field(default_factory=ExtractionFieldReview)
+    quantity: ExtractionFieldReview = Field(default_factory=ExtractionFieldReview)
+    unit_price: ExtractionFieldReview = Field(default_factory=ExtractionFieldReview)
+    tax_rate: ExtractionFieldReview = Field(default_factory=ExtractionFieldReview)
+    subtotal: ExtractionFieldReview = Field(default_factory=ExtractionFieldReview)
+    tax_amount: ExtractionFieldReview = Field(default_factory=ExtractionFieldReview)
+    line_total: ExtractionFieldReview = Field(default_factory=ExtractionFieldReview)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    page_refs: list[int] = Field(default_factory=list, max_length=100)
+
+
+class InvoiceExtractionReviewIn(StrictModel):
+    """Editable review payload for an extracted supplier invoice PDF."""
+
+    fields: dict[str, ExtractionFieldReview] = Field(default_factory=dict)
+    lines: list[ExtractionLineReview] | None = None
+    vendor: PartyRef | None = None
+    po_number: str | None = Field(default=None, max_length=64)
+    no_rag_index: bool = False
+
+
+class BusinessRAGQueryIn(StrictModel):
+    question: str = Field(min_length=3, max_length=1000)
+    limit: int = Field(default=5, ge=1, le=20)
+    entity_type: Literal["invoice", "purchase_order"] | None = None

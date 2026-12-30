@@ -44,7 +44,10 @@ def do_run_migrations(connection) -> None:
         # The HNSW index is created only by the PostgreSQL migration. SQLite
         # cannot reflect or create this access method, so exclude it from
         # SQLite autogenerate comparisons.
-        if type_ == "index" and name == "ix_policy_chunks_embedding_hnsw":
+        if type_ == "index" and name in (
+            "ix_policy_chunks_embedding_hnsw",
+            "ix_rag768_embedding_hnsw",
+        ):
             return dialect_name == "postgresql"
         return True
 
