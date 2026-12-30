@@ -210,13 +210,15 @@ class GoodsReceiptLine(Base):
         UniqueConstraint("grn_id", "po_line_id", name="uq_grl_grn_po_line"),
         Index("ix_grl_tenant_sku", "tenant_id", "sku"),
         Index("ix_grl_tenant_grn", "tenant_id", "grn_id"),
+        CheckConstraint("sku IS NOT NULL OR item_code IS NOT NULL", name="ck_grl_item_identity"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("grl"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     grn_id: Mapped[str] = mapped_column(String(64), ForeignKey("goods_receipts.id"), nullable=False)
     po_line_id: Mapped[str] = mapped_column(String(64), ForeignKey("purchase_order_lines.id"), nullable=False)
-    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    sku: Mapped[str | None] = mapped_column(String(32), ForeignKey("products.sku"), nullable=True)
+    item_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     received_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
     accepted_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
     rejected_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
