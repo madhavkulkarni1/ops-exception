@@ -432,6 +432,7 @@ async def post_business_rag_query(
         tenant_id=identity.tenant_id,
         question=payload.question,
         limit=payload.limit,
+        entity_type=payload.entity_type,
     )
 
 
