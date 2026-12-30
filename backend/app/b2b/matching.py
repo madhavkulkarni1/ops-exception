@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.b2b.business_rag import index_invoice_from_db
 from app.shared.config import redact_text, settings
-from app.shared.ollama import OllamaClientError
 from app.shared.models import (
     AuditEvent,
     ExceptionRecord,
@@ -28,6 +27,7 @@ from app.shared.models import (
     Vendor,
     new_id,
 )
+from app.shared.ollama import OllamaClientError
 
 logger = logging.getLogger("opsexception.matching")
 _MONEY = Decimal("0.01")
