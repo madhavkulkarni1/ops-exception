@@ -771,6 +771,7 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
 
     grns: list[GoodsReceipt] = []
     grn_qty_by_po_line: dict[str, Decimal] = {}
+    grn_qty_by_sku: dict[str, Decimal] = {}
     if po:
         grns = (
             await session.scalars(
@@ -788,10 +789,12 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
                 )
             ).all()
             for gl in grn_lines:
+                accepted_qty = gl.accepted_qty or Decimal(0)
                 grn_qty_by_po_line[gl.po_line_id] = (
-                    grn_qty_by_po_line.get(gl.po_line_id, Decimal(0))
-                    + (gl.accepted_qty or Decimal(0))
+                    grn_qty_by_po_line.get(gl.po_line_id, Decimal(0)) + accepted_qty
                 )
+                if gl.sku:
+                    grn_qty_by_sku[gl.sku] = grn_qty_by_sku.get(gl.sku, Decimal(0)) + accepted_qty
 
     # Expected header amounts are computed from the PO lines for the quantities
     # actually invoiced, so legitimate partial billings are not false mismatches.
@@ -1039,6 +1042,7 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
         "status": "recorded" if grns else "missing",
         "grn_ids": [grn.id for grn in grns],
         "grn_numbers": [grn.grn_number for grn in grns],
+        "accepted_qty_by_sku": {sku: str(qty) for sku, qty in grn_qty_by_sku.items()},
         "accepted_qty_by_po_line": {
             po_line_id: str(qty) for po_line_id, qty in grn_qty_by_po_line.items()
         },
