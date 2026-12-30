@@ -288,6 +288,19 @@ async def test_digital_pdf_upload_review_commit_and_persistence(
     )
 
 
+async def test_invoice_upload_enforces_configured_size_limit(
+    intake_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _login(intake_client)
+    monkeypatch.setattr(settings, "max_upload_bytes", 32)
+    upload = await intake_client.post(
+        "/v1/b2b/invoice-uploads",
+        files={"file": ("oversized.pdf", b"%PDF-" + b"x" * 40, "application/pdf")},
+    )
+    assert upload.status_code == 400
+    assert "too large" in upload.json()["detail"].lower()
+
+
 async def test_scanned_pdf_uses_ocr(intake_client: AsyncClient, fake_ollama) -> None:
     await _login(intake_client)
     scanned = _scanned_pdf(_invoice_pdf(supplier_invoice_number="INV-SCAN-77"))
