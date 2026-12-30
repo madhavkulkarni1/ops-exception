@@ -70,6 +70,7 @@ from app.b2b.vendors import (
     vendor_performance,
     vendor_transactions,
 )
+from app.shared.config import settings
 from app.shared.database import get_db_session
 from app.shared.errors import DomainError
 from app.shared.models import (
@@ -627,7 +628,8 @@ async def post_invoice_upload(
     session: AsyncSession = Depends(get_db_session),
     identity: Identity = Depends(require_permission("b2b:manage")),
 ) -> dict:
-    pdf_bytes = await file.read()
+    # Read at most one byte beyond the configured limit to avoid unbounded buffering.
+    pdf_bytes = await file.read(settings.max_upload_bytes + 1)
     result = await upload_invoice_pdf(
         session,
         tenant_id=identity.tenant_id,
