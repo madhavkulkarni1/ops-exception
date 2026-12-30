@@ -392,7 +392,7 @@ def _extract_fields(rows: list[tuple[int, str]]) -> dict[str, FieldValue]:
     fields["supplier_invoice_number"] = _labeled_value(
         rows,
         re.compile(
-            r"(?i)\b(?:supplier\s+)?(?:invoice|bill|inv)\s*(?:no\.?|number|#)\s*[:#=-]?\s*([A-Za-z0-9][A-Za-z0-9._/-]{0,63})"
+            r"(?i)\b(?:supplier\s+)?(?:invoice|bill|inv)\s*(?:no\.?|number|#)\s*[:#=-]?\s*([A-Za-z0-9][A-Za-z0-9._/ -]{0,63})"
         ),
     )
     fields["po_number"] = _labeled_value(
