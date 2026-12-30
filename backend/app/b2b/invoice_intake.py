@@ -310,7 +310,34 @@ async def upload_invoice_pdf(
             ),
         )
     )
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        # A concurrent replay may have inserted the same idempotency key after
+        # our initial lookup. Return that committed draft instead of surfacing 500.
+        existing_key = await session.scalar(
+            select(IdempotencyKey).where(
+                IdempotencyKey.tenant_id == tenant_id,
+                IdempotencyKey.scope == _INTAKE_SCOPE,
+                IdempotencyKey.key_value == idem_value,
+            )
+        )
+        if existing_key is None:
+            raise
+        existing_draft = await session.scalar(
+            select(InvoiceExtraction).where(
+                InvoiceExtraction.id == existing_key.resource_id,
+                InvoiceExtraction.tenant_id == tenant_id,
+            )
+        )
+        if existing_draft is None:
+            raise DomainError(
+                title="Conflict",
+                detail="Invoice upload idempotency record is inconsistent.",
+                status_code=409,
+            )
+        return _serialize_draft(existing_draft)
     await session.refresh(extraction)
     return _serialize_draft(extraction, validation_errors=draft.validation_errors)
 
