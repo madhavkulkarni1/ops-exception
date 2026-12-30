@@ -38,10 +38,17 @@ class Settings(BaseSettings):
     amount_drift_tolerance_pct: Decimal = Decimal("5.00")
     bank_fingerprint_salt: str = "ops_exception_dev_salt"
     graph_recursion_limit: int = 12
+
+    # Optional local advisory investigation model.
+    investigation_model_provider: str | None = None
+    investigation_model_base_url: str | None = None
+    investigation_model_name: str | None = None
+    investigation_timeout_seconds: float = 10.0
     openai_api_key: SecretStr | None = None
     openai_embedding_model: str = "text-embedding-3-small"
     openai_chat_model: str = "gpt-4.1-mini"
-    policy_embedding_dimensions: int = 1536
+    policy_embedding_model: str = "BAAI/bge-small-en-v1.5"
+    policy_embedding_dimensions: int = 384
 
     # Local Ollama embeddings and authenticated chat proxy.
     # Embeddings use `/api/embed` with the 768-dimensional nomic-embed-text model.
@@ -99,6 +106,9 @@ class Settings(BaseSettings):
         "bootstrap_admin_password",
         "checkpoint_database_url",
         "openai_api_key",
+        "investigation_model_provider",
+        "investigation_model_base_url",
+        "investigation_model_name",
         "ollama_embed_token",
         "ollama_chat_token",
         "tesseract_cmd",
