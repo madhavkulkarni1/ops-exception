@@ -553,6 +553,17 @@ async def test_business_rag_tenant_scope_and_sql_facts(
         assert answer["answer"] == "2360.00 INR"
         assert any(call["url"].endswith("/v1/chat/completions") for call in fake_ollama.calls)
 
+    filtered = await intake_client.post(
+        "/v1/b2b/rag/query",
+        json={"question": "show purchase orders", "entity_type": "purchase_order"},
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["chunks"]
+    assert all(
+        chunk["entity_type"] == "purchase_order"
+        for chunk in filtered.json()["chunks"]
+    )
+
 
 def _session_for_test(client: AsyncClient):
     return client._transport.app.state.session_factory  # type: ignore[attr-defined]
