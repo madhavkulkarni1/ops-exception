@@ -231,13 +231,23 @@ async def upload_invoice_pdf(
     supplier_number = draft.fields["supplier_invoice_number"].value
     supplier_gstin = draft.fields["supplier_gstin"].value
     supplier_name = draft.fields["supplier_name"].value
+    # Resolve the extracted supplier to its tenant-scoped canonical vendor before
+    # duplicate detection. The committed invoice stores the canonical vendor name
+    # and ID, which may differ from the raw OCR supplier-name string.
+    supplier_vendor = await _resolve_supplier(
+        session,
+        tenant_id=tenant_id,
+        vendor_ref=None,
+        supplier_gstin=supplier_gstin,
+        supplier_name=supplier_name,
+    )
     duplicate_id, dup_warnings = await _find_duplicate(
         session,
         tenant_id=tenant_id,
         pdf_sha256=pdf_sha256,
         supplier_invoice_number=supplier_number,
         supplier_gstin=supplier_gstin,
-        vendor_id=None,
+        vendor_id=supplier_vendor.id if supplier_vendor else None,
         supplier_name=supplier_name,
     )
     all_warnings = list(dict.fromkeys(draft.warnings + dup_warnings))
