@@ -141,10 +141,15 @@ async def raise_exception(
     return record
 
 
-def _line_identity(sku: str | None, item_code: str | None) -> str | None:
-    """Return a stable catalogue or supplier item identity for line matching."""
-    value = sku or item_code
-    return value.strip().casefold() if value and value.strip() else None
+def _line_identities(sku: str | None, item_code: str | None) -> tuple[str, ...]:
+    """Return all stable catalogue/supplier aliases for a line item."""
+    return tuple(
+        dict.fromkeys(
+            value.strip().casefold()
+            for value in (sku, item_code)
+            if value and value.strip()
+        )
+    )
 
 
 async def match_invoice(
@@ -252,7 +257,7 @@ async def match_invoice(
     po_line_by_identity = {
         identity: line
         for line in po_lines
-        if (identity := _line_identity(line.sku, line.item_code)) is not None
+        for identity in _line_identities(line.sku, line.item_code)
     }
 
     grns = (
@@ -296,7 +301,14 @@ async def match_invoice(
             )
         ).all()
         for line in prior_lines:
-            identity = _line_identity(line.sku, line.item_code)
+            identity = next(
+                (
+                    key
+                    for key in _line_identities(line.sku, line.item_code)
+                    if key in po_line_by_identity
+                ),
+                None,
+            )
             if identity is not None:
                 prior_qty_by_identity[identity] = (
                     prior_qty_by_identity.get(identity, Decimal(0)) + line.quantity
@@ -310,7 +322,8 @@ async def match_invoice(
     amount_tol = settings.match_amount_tolerance
 
     for inv_line in invoice_lines:
-        identity = _line_identity(inv_line.sku, inv_line.item_code)
+        identities = _line_identities(inv_line.sku, inv_line.item_code)
+        identity = next((key for key in identities if key in po_line_by_identity), None)
         item_ref = inv_line.sku or inv_line.item_code or f"invoice line {inv_line.line_number}"
         pol = po_line_by_identity.get(identity) if identity is not None else None
         receipt_lines = accepted_by_po_line.get(pol.id, []) if pol is not None else []
