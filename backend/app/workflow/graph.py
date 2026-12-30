@@ -1,11 +1,33 @@
-from typing import Literal, TypedDict
+import inspect
+import logging
+from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from app.shared.config import redact_text
+from app.workflow.investigation import (
+    InvestigationModel,
+    InvestigationModelError,
+    InvestigationRequest,
+    get_configured_investigation_model,
+    parse_investigation_response,
+)
 
-class InvoiceWorkflowState(TypedDict):
+logger = logging.getLogger(__name__)
+
+_UNSET = object()
+
+
+class _OptionalWorkflowState(TypedDict, total=False):
+    ai_evidence: dict[str, Any] | None
+    ai_investigation: dict[str, Any] | None
+    investigation_status: str
+    investigation_error: str | None
+
+
+class InvoiceWorkflowState(_OptionalWorkflowState):
     invoice_id: str
     invoice_number: str
     vendor_name: str
@@ -44,6 +66,8 @@ def _interrupt_payload(state: InvoiceWorkflowState) -> dict:
         "invoice_number": state["invoice_number"],
         "reason_codes": state["reason_codes"],
         "investigation_summary": state["investigation_summary"],
+        "investigation_status": state.get("investigation_status", "disabled"),
+        "ai_investigation": state.get("ai_investigation"),
     }
 
 
@@ -63,9 +87,57 @@ def _final_status(state: InvoiceWorkflowState) -> str:
     return "rejected"
 
 
+def _investigation_context(state: InvoiceWorkflowState) -> InvestigationRequest:
+    return InvestigationRequest(
+        state=state,
+        evidence_bundle=state.get("ai_evidence") or {},
+        policy_evidence=state.get("policy_evidence") or [],
+    )
+
+
+def _model_name(model: InvestigationModel) -> str:
+    return getattr(model, "model_name", None) or type(model).__name__
+
+
+def _fallback(state: InvoiceWorkflowState, reason: str) -> dict:
+    logger.warning(
+        "AI investigation unavailable; continuing with deterministic investigation: %s",
+        redact_text(reason),
+    )
+    return {
+        "investigation_summary": _investigation_summary(state),
+        "ai_investigation": None,
+        "investigation_status": "fallback_deterministic",
+        "investigation_error": redact_text(reason)[:300],
+    }
+
+
 # Sync nodes support local SQLite development and tests.
-def _investigate_node(state: InvoiceWorkflowState) -> dict:
-    return {"investigation_summary": _investigation_summary(state)}
+def _investigate_node_factory(model: InvestigationModel | None):
+    def _investigate_node(state: InvoiceWorkflowState) -> dict:
+        base_summary = _investigation_summary(state)
+        if model is None:
+            return {
+                "investigation_summary": base_summary,
+                "ai_investigation": None,
+                "investigation_status": "disabled",
+            }
+        try:
+            request = _investigation_context(state)
+            raw = model.investigate(request)
+            if inspect.isawaitable(raw):
+                raise InvestigationModelError("Async investigation model requires an async workflow.")
+            result = parse_investigation_response(raw, request, model=_model_name(model))
+            return {
+                "investigation_summary": base_summary + "\n\n" + result.to_summary(),
+                "ai_investigation": result.as_dict(),
+                "investigation_status": "ok",
+                "investigation_error": None,
+            }
+        except Exception as exc:  # noqa: BLE001 - third-party model failures must degrade safely
+            return _fallback(state, str(exc))
+
+    return _investigate_node
 
 
 def _hitl_gate_node(state: InvoiceWorkflowState) -> dict:
@@ -78,8 +150,31 @@ def _finalize_node(state: InvoiceWorkflowState) -> dict:
 
 
 # Async nodes support the async PostgreSQL checkpointer.
-async def _ainvestigate_node(state: InvoiceWorkflowState) -> dict:
-    return {"investigation_summary": _investigation_summary(state)}
+def _ainvestigate_node_factory(model: InvestigationModel | None):
+    async def _ainvestigate_node(state: InvoiceWorkflowState) -> dict:
+        base_summary = _investigation_summary(state)
+        if model is None:
+            return {
+                "investigation_summary": base_summary,
+                "ai_investigation": None,
+                "investigation_status": "disabled",
+            }
+        try:
+            request = _investigation_context(state)
+            raw = model.investigate(request)
+            if inspect.isawaitable(raw):
+                raw = await raw
+            result = parse_investigation_response(raw, request, model=_model_name(model))
+            return {
+                "investigation_summary": base_summary + "\n\n" + result.to_summary(),
+                "ai_investigation": result.as_dict(),
+                "investigation_status": "ok",
+                "investigation_error": None,
+            }
+        except Exception as exc:  # noqa: BLE001 - third-party model failures must degrade safely
+            return _fallback(state, str(exc))
+
+    return _ainvestigate_node
 
 
 async def _ahitl_gate_node(state: InvoiceWorkflowState) -> dict:
@@ -101,18 +196,25 @@ def build_invoice_workflow(
     checkpointer: BaseCheckpointSaver | None = None,
     *,
     async_mode: bool = False,
+    investigation_model: InvestigationModel | None | object = _UNSET,
 ):
     if checkpointer is None:
         raise ValueError("A persistent checkpointer must be provided.")
+    if investigation_model is _UNSET:
+        try:
+            investigation_model = get_configured_investigation_model()
+        except InvestigationModelError as exc:
+            logger.warning("Investigation model configuration invalid: %s", redact_text(str(exc)))
+            investigation_model = None
 
     builder = StateGraph(InvoiceWorkflowState)
 
     if async_mode:
-        builder.add_node("investigate", _ainvestigate_node)
+        builder.add_node("investigate", _ainvestigate_node_factory(investigation_model))
         builder.add_node("hitl_gate", _ahitl_gate_node)
         builder.add_node("finalize", _afinalize_node)
     else:
-        builder.add_node("investigate", _investigate_node)
+        builder.add_node("investigate", _investigate_node_factory(investigation_model))
         builder.add_node("hitl_gate", _hitl_gate_node)
         builder.add_node("finalize", _finalize_node)
 
