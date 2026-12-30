@@ -1,0 +1,63 @@
+previews:
+  generation: "off"
+
+services:
+  - type: web
+    name: ops-exception-staging-backend
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: deploy/staging-rag
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    numInstances: 1
+    healthCheckPath: /health/ready
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ops-exception-staging-db
+          property: connectionString
+      - key: ENVIRONMENT
+        value: staging
+      - key: PORT
+        value: "10000"
+      - key: SESSION_SECRET_KEY
+        generateValue: true
+      - key: BANK_FINGERPRINT_SALT
+        generateValue: true
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: AUTO_CREATE_SCHEMA
+        value: "false"
+      - key: RUN_MIGRATIONS
+        value: "true"
+
+  - type: web
+    name: ops-exception-staging-frontend
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: deploy/staging-rag
+    rootDir: frontend
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    numInstances: 1
+    healthCheckPath: /
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: BACKEND_URL
+        fromService:
+          name: ops-exception-staging-backend
+          type: web
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
+
+databases:
+  - name: ops-exception-staging-db
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    databaseName: ops_exception_staging
+    user: ops_exception_staging
+    ipAllowList: []
