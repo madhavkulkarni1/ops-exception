@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [integration/final-from-policy-rag, main]
   pull_request:
     branches: [feature/policy-rag, main]
   workflow_dispatch:
