@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +10,8 @@ from app.shared.config import redact_text, settings
 from app.shared.database import get_db_session
 from app.shared.errors import DomainError
 from app.shared.models import AuditEvent, PolicyDocument
+
+logger = logging.getLogger("opsexception.policy_api")
 
 router = APIRouter(prefix="/v1/policies", tags=["policy-rag"])
 
@@ -22,28 +26,49 @@ async def upload_policy_document(
 ) -> dict:
     try:
         content = await file.read(settings.max_upload_bytes + 1)
-        document = await ingest_policy(
+        result = await ingest_policy(
             session, tenant_id=identity.tenant_id, actor=identity.email,
             filename=file.filename or "policy.txt", title=title,
             version=version, content=content,
         )
+        document = result.document
+        session.add(AuditEvent(
+            tenant_id=identity.tenant_id, actor=identity.email,
+            entity_type="policy_document", entity_id=document.id,
+            action="policy_document_indexed",
+            detail_redacted=redact_text(
+                f"title={document.title}; version={document.version}; sha256={document.sha256}"
+            ),
+        ))
+        await session.commit()
     except PolicyRAGError as exc:
+        await session.rollback()
+        logger.warning(
+            "Policy ingestion rejected for tenant %s, file %s: %s",
+            redact_text(identity.tenant_id),
+            redact_text(file.filename or "unknown"),
+            redact_text(str(exc)),
+        )
         raise DomainError(title="Policy ingestion failed", detail=str(exc), status_code=400) from exc
+    except Exception:
+        await session.rollback()
+        logger.exception(
+            "Unexpected policy ingestion failure for tenant %s, file %s",
+            redact_text(identity.tenant_id),
+            redact_text(file.filename or "unknown"),
+        )
+        raise
     finally:
         await file.close()
-    session.add(AuditEvent(
-        tenant_id=identity.tenant_id, actor=identity.email,
-        entity_type="policy_document", entity_id=document.id,
-        action="policy_document_indexed",
-        detail_redacted=redact_text(
-            f"title={document.title}; version={document.version}; sha256={document.sha256}"
-        ),
-    ))
-    await session.commit()
     return {
         "id": document.id, "title": document.title, "version": document.version,
         "filename": document.original_filename, "status": document.status,
         "created_at": document.created_at.isoformat(),
+        "extracted_chars": result.extracted_chars,
+        "section_count": result.section_count,
+        "chunk_count": result.chunk_count,
+        "embedding_model": result.embedding_model,
+        "embedding_dimensions": result.embedding_dimensions,
     }
 
 
@@ -74,5 +99,20 @@ async def search_policy_documents(
             session, tenant_id=identity.tenant_id, query=q, limit=limit
         )
     except PolicyRAGError as exc:
+        await session.rollback()
+        logger.warning(
+            "Policy search failed for tenant %s: %s",
+            redact_text(identity.tenant_id),
+            redact_text(str(exc)),
+        )
         raise DomainError(title="Policy search failed", detail=str(exc), status_code=400) from exc
-    return {"query": q, "results": results}
+    except Exception:
+        await session.rollback()
+        logger.exception("Unexpected policy search failure for tenant %s", redact_text(identity.tenant_id))
+        raise
+    return {
+        "query": q,
+        "results": results,
+        "embedding_model": settings.policy_embedding_model,
+        "embedding_dimensions": settings.policy_embedding_dimensions,
+    }
