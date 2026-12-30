@@ -9,18 +9,19 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from auth_helpers import login_client, seed_user
 import pytest
+
+from auth_helpers import login_client, seed_user
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from test_b2b_foundation import TENANT, _invoice_pdf, _line
 
 from app.b2b.seeds import seed_b2b_reference_data
 from app.main import create_app
 from app.shared.config import settings
 from app.shared.database import Base, get_db_session
 from app.shared.models import AuditEvent
-from test_b2b_foundation import TENANT, _invoice_pdf, _line
 
 PASSWORD = "ValidPassw0rd!123"
 _SESSION_FACTORY: async_sessionmaker[AsyncSession] | None = None
