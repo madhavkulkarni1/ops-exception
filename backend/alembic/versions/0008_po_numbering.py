@@ -5,6 +5,7 @@ Revises: 0007_invoice_ocr_rag
 """
 
 from collections.abc import Sequence
+from datetime import datetime, timezone
 
 import sqlalchemy as sa
 from alembic import op
@@ -22,12 +23,29 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), primary_key=True),
         sa.Column("next_value", sa.Integer(), nullable=False),
     )
+    year = datetime.now(timezone.utc).year
+    prefix = f"PO-{year}-"
+    existing_numbers = op.get_bind().execute(
+        sa.text("SELECT po_number FROM purchase_orders WHERE po_number LIKE :prefix"),
+        {"prefix": f"{prefix}%"},
+    ).scalars()
+    highest_existing = 0
+    for number in existing_numbers:
+        suffix = number[len(prefix):]
+        if suffix.isdigit():
+            highest_existing = max(highest_existing, int(suffix))
+    next_value = highest_existing + 1
     op.execute(
-        "INSERT INTO po_number_counter (id, next_value) VALUES (1, 1) "
-        "ON CONFLICT (id) DO NOTHING"
+        sa.text(
+            "INSERT INTO po_number_counter (id, next_value) VALUES (1, :next_value) "
+            "ON CONFLICT (id) DO NOTHING"
+        ).bindparams(next_value=next_value)
     )
     if dialect == "postgresql":
-        op.execute("CREATE SEQUENCE IF NOT EXISTS global_po_number_seq START WITH 1 INCREMENT BY 1")
+        op.execute(
+            f"CREATE SEQUENCE IF NOT EXISTS global_po_number_seq "
+            f"START WITH {next_value} INCREMENT BY 1"
+        )
 
 
 def downgrade() -> None:
