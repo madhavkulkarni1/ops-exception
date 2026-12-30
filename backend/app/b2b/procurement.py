@@ -292,13 +292,17 @@ async def create_goods_receipt(
                 title="Conflict", detail="Duplicate goods receipt source document.", status_code=409
             )
 
-    _validate_skus([line.sku for line in payload.lines])
+    _validate_skus([line.sku for line in payload.lines if line.sku])
     po_lines = (
         await session.scalars(
             select(PurchaseOrderLine).where(PurchaseOrderLine.po_id == po.id)
         )
     ).all()
-    po_line_by_sku = {line.sku: line for line in po_lines}
+    po_line_by_identity = {
+        (line.sku or line.item_code).strip().casefold(): line
+        for line in po_lines
+        if line.sku or line.item_code
+    }
 
     receipt_lines: list[GoodsReceiptLine] = []
     for item in payload.lines:
@@ -308,10 +312,19 @@ async def create_goods_receipt(
                 detail="Accepted plus rejected quantity must equal received quantity.",
                 status_code=400,
             )
-        po_line = po_line_by_sku.get(item.sku)
+        item_identity = (item.sku or item.item_code or "").strip().casefold()
+        po_line = po_line_by_identity.get(item_identity)
         if po_line is None:
             raise DomainError(
-                title="Bad Request", detail="Receipt SKU is not on the purchase order.", status_code=400
+                title="Bad Request",
+                detail="Receipt item is not on the purchase order.",
+                status_code=400,
+            )
+        if po_line.sku and item.sku != po_line.sku:
+            raise DomainError(
+                title="Bad Request",
+                detail="Receipt SKU does not match the purchase order line.",
+                status_code=400,
             )
         if po_line.accepted_qty + _qty(item.accepted_qty) > po_line.ordered_qty:
             raise DomainError(
@@ -325,7 +338,8 @@ async def create_goods_receipt(
             GoodsReceiptLine(
                 tenant_id=tenant_id,
                 po_line_id=po_line.id,
-                sku=item.sku,
+                sku=po_line.sku,
+                item_code=po_line.item_code,
                 received_qty=_qty(item.received_qty),
                 accepted_qty=_qty(item.accepted_qty),
                 rejected_qty=_qty(item.rejected_qty),
