@@ -352,12 +352,16 @@ async def test_duplicate_detection_and_tenant_isolation(
     )
     assert first_commit.status_code == 200
 
+    # A punctuation/spacing variant has a different PDF hash and invoice number
+    # string, but must still resolve to the same supplier identity.
+    variant_pdf = _invoice_pdf(supplier_invoice_number="INV DUP 1")
     second = await intake_client.post(
-        "/v1/b2b/invoice-uploads", files={"file": ("two.pdf", pdf, "application/pdf")}
+        "/v1/b2b/invoice-uploads",
+        files={"file": ("two.pdf", variant_pdf, "application/pdf")},
     )
     assert second.status_code == 201
     assert second.json()["duplicate_of_invoice_id"] == first_commit.json()["invoice_id"]
-    assert any("duplicate_document_hash" in w for w in second.json()["warnings"])
+    assert any("duplicate_normalized_identifier" in w for w in second.json()["warnings"])
 
     # Cross-tenant isolation: same hash and supplier number in another tenant is independent.
     intake_client.headers.pop("X-CSRF-Token", None)
@@ -509,6 +513,14 @@ async def test_business_rag_tenant_scope_and_sql_facts(
             session, tenant_id=TENANT, question="invoice total"
         )
         assert chunks
+        invoice_chunks = await search_business_chunks(
+            session, tenant_id=TENANT, question="invoice total", entity_type="invoice"
+        )
+        po_chunks = await search_business_chunks(
+            session, tenant_id=TENANT, question="purchase order", entity_type="purchase_order"
+        )
+        assert invoice_chunks and all(row["entity_type"] == "invoice" for row in invoice_chunks)
+        assert po_chunks and all(row["entity_type"] == "purchase_order" for row in po_chunks)
         assert all(chunk["embedding_model"] == "nomic-embed-text:latest" for chunk in chunks)
         assert all(chunk["similarity"] >= 0.99 for chunk in chunks)
 
