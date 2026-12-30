@@ -270,7 +270,7 @@ async def set_purchase_order_status(
 async def create_goods_receipt(
     session: AsyncSession, *, tenant_id: str, actor: str, payload: GoodsReceiptIn
 ) -> GoodsReceipt:
-    stmt = select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant_id)
+    stmt = select(PurchaseOrder).where(PurchaseOrder.tenant_id == tenant_id).with_for_update()
     if payload.po.id:
         stmt = stmt.where(PurchaseOrder.id == payload.po.id)
     if payload.po.entity_code:
@@ -278,6 +278,12 @@ async def create_goods_receipt(
     po = await session.scalar(stmt)
     if po is None:
         raise DomainError(title="Not Found", detail="Purchase order not found.", status_code=404)
+    if po.status in ("closed", "cancelled"):
+        raise DomainError(
+            title="Conflict",
+            detail="Goods receipts cannot be recorded against a closed or cancelled PO.",
+            status_code=409,
+        )
 
     if payload.source_document_ref:
         duplicate = await session.scalar(
@@ -295,16 +301,28 @@ async def create_goods_receipt(
     _validate_skus([line.sku for line in payload.lines if line.sku])
     po_lines = (
         await session.scalars(
-            select(PurchaseOrderLine).where(PurchaseOrderLine.po_id == po.id)
+            select(PurchaseOrderLine)
+            .where(PurchaseOrderLine.po_id == po.id)
+            .with_for_update()
         )
     ).all()
-    po_line_by_identity = {
-        (line.sku or line.item_code).strip().casefold(): line
-        for line in po_lines
-        if line.sku or line.item_code
-    }
+    po_line_by_identity: dict[str, PurchaseOrderLine] = {}
+    for line in po_lines:
+        for identity in (line.sku, line.item_code):
+            normalized = identity.strip().casefold() if identity else ""
+            if not normalized:
+                continue
+            existing = po_line_by_identity.get(normalized)
+            if existing is not None and existing.id != line.id:
+                raise DomainError(
+                    title="Conflict",
+                    detail="Purchase order contains ambiguous item identifiers.",
+                    status_code=409,
+                )
+            po_line_by_identity[normalized] = line
 
     receipt_lines: list[GoodsReceiptLine] = []
+    seen_po_line_ids: set[str] = set()
     for item in payload.lines:
         if item.accepted_qty + item.rejected_qty != item.received_qty:
             raise DomainError(
@@ -320,10 +338,27 @@ async def create_goods_receipt(
                 detail="Receipt item is not on the purchase order.",
                 status_code=400,
             )
-        if po_line.sku and item.sku != po_line.sku:
+        if po_line.id in seen_po_line_ids:
+            raise DomainError(
+                title="Bad Request",
+                detail="A PO line can appear only once in a goods receipt.",
+                status_code=400,
+            )
+        seen_po_line_ids.add(po_line.id)
+        if item.sku and po_line.sku and item.sku.casefold() != po_line.sku.casefold():
             raise DomainError(
                 title="Bad Request",
                 detail="Receipt SKU does not match the purchase order line.",
+                status_code=400,
+            )
+        if (
+            item.item_code
+            and po_line.item_code
+            and item.item_code.casefold() != po_line.item_code.casefold()
+        ):
+            raise DomainError(
+                title="Bad Request",
+                detail="Receipt item code does not match the purchase order line.",
                 status_code=400,
             )
         if po_line.accepted_qty + _qty(item.accepted_qty) > po_line.ordered_qty:
