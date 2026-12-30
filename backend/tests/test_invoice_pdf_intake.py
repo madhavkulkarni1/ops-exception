@@ -232,7 +232,7 @@ async def test_digital_pdf_upload_review_commit_and_persistence(
     draft = upload.json()
     replay = await intake_client.post(
         "/v1/b2b/invoice-uploads",
-        files={"file": ("supplier.pdf", pdf, "application/pdf")},
+        files={"file": ("renamed-supplier-copy.pdf", pdf, "application/pdf")},
     )
     assert replay.status_code == 201, replay.text
     assert replay.json()["draft_id"] == draft["draft_id"]
