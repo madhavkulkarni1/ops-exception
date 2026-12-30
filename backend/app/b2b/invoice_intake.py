@@ -199,7 +199,7 @@ async def upload_invoice_pdf(
         raise DomainError(title="Bad Request", detail="PDF is empty or too large.", status_code=400)
     pdf_sha256 = hashlib.sha256(pdf_bytes).hexdigest()
     safe_filename = Path(redact_text(filename or "invoice.pdf")).name[:255]
-    idem_value = hashlib.sha256(f"{tenant_id}|{pdf_sha256}|{safe_filename}".encode()).hexdigest()
+    idem_value = hashlib.sha256(f"{tenant_id}|{pdf_sha256}".encode()).hexdigest()
     existing_key = await session.scalar(
         select(IdempotencyKey).where(
             IdempotencyKey.tenant_id == tenant_id,
@@ -248,7 +248,37 @@ async def upload_invoice_pdf(
             uploaded_by=actor,
         )
         session.add(document)
-        await session.flush()
+        try:
+            await session.flush()
+        except IntegrityError:
+            # Concurrent uploads of the same tenant-scoped PDF can race on the
+            # unique (tenant_id, sha256) document constraint before the draft key
+            # is written. Recover the committed document and continue idempotently.
+            await session.rollback()
+            existing_key = await session.scalar(
+                select(IdempotencyKey).where(
+                    IdempotencyKey.tenant_id == tenant_id,
+                    IdempotencyKey.scope == _INTAKE_SCOPE,
+                    IdempotencyKey.key_value == idem_value,
+                )
+            )
+            if existing_key is not None:
+                existing_draft = await session.scalar(
+                    select(InvoiceExtraction).where(
+                        InvoiceExtraction.id == existing_key.resource_id,
+                        InvoiceExtraction.tenant_id == tenant_id,
+                    )
+                )
+                if existing_draft is not None:
+                    return _serialize_draft(existing_draft)
+            document = await session.scalar(
+                select(InvoiceDocument).where(
+                    InvoiceDocument.tenant_id == tenant_id,
+                    InvoiceDocument.sha256 == pdf_sha256,
+                )
+            )
+            if document is None:
+                raise
 
     supplier_number = draft.fields["supplier_invoice_number"].value
     supplier_gstin = draft.fields["supplier_gstin"].value
