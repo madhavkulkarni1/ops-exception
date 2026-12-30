@@ -20,7 +20,7 @@ from app.b2b.seeds import seed_b2b_reference_data
 from app.main import create_app
 from app.shared.config import settings
 from app.shared.database import Base, get_db_session
-from app.shared.models import AuditEvent
+from app.shared.models import AuditEvent, GoodsReceiptLine
 
 PASSWORD = "ValidPassw0rd!123"
 _SESSION_FACTORY: async_sessionmaker[AsyncSession] | None = None
@@ -215,6 +215,49 @@ async def test_po_creation_validates_vendor_catalog_and_totals(proc_client: Asyn
             )
         ).all()
     assert any(e.action == "purchase_order_created" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_custom_item_code_can_be_received_without_catalog_sku(proc_client: AsyncClient) -> None:
+    await _login(proc_client)
+    po = await _create_po(
+        proc_client,
+        lines=[
+            {
+                "item_code": "CUSTOM-BEARING-01",
+                "description": "Special order bearing",
+                "ordered_qty": "3",
+                "unit_price": "125.00",
+            }
+        ],
+    )
+    receipt = await proc_client.post(
+        "/v1/b2b/goods-receipts",
+        json={
+            "grn_number": "GRN-CUSTOM-1",
+            "po": {"entity_code": po["po_number"]},
+            "lines": [
+                {
+                    "item_code": "CUSTOM-BEARING-01",
+                    "received_qty": "3",
+                    "accepted_qty": "3",
+                    "rejected_qty": "0",
+                }
+            ],
+        },
+    )
+    assert receipt.status_code == 201, receipt.text
+    assert receipt.json()["po_id"] == po["id"]
+    assert _SESSION_FACTORY is not None
+    async with _SESSION_FACTORY() as session:
+        line = await session.scalar(
+            select(GoodsReceiptLine).where(GoodsReceiptLine.grn_id == receipt.json()["id"])
+        )
+    assert line is not None
+    assert line.sku is None
+    assert line.item_code == "CUSTOM-BEARING-01"
+    refreshed_po = await proc_client.get(f"/v1/b2b/purchase-orders/{po['id']}")
+    assert refreshed_po.json()["status"] == "received"
 
 
 @pytest.mark.asyncio
