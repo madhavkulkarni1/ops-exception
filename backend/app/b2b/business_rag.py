@@ -240,17 +240,15 @@ async def search_business_chunks(
     stmt = select(BusinessRAGChunk768).where(BusinessRAGChunk768.tenant_id == tenant_id)
     if entity_type:
         stmt = stmt.where(BusinessRAGChunk768.entity_type == entity_type)
-    rows = (await session.scalars(stmt)).all()
-    if not rows:
-        return []
 
     if is_postgres_url(settings.database_url):
-        # PostgreSQL uses the 768-dim HNSW cosine index.
+        # PostgreSQL uses the 768-dim HNSW cosine index and applies every
+        # caller-supplied scope predicate before ranking.
         distance = BusinessRAGChunk768.embedding.cosine_distance(vector)
         ranked = (
             await session.execute(
                 select(BusinessRAGChunk768, distance.label("distance"))
-                .where(BusinessRAGChunk768.tenant_id == tenant_id)
+                .where(*stmt._where_criteria)
                 .order_by(distance)
                 .limit(limit)
             )
@@ -267,6 +265,9 @@ async def search_business_chunks(
             for row, score in ranked
         ]
 
+    rows = (await session.scalars(stmt)).all()
+    if not rows:
+        return []
     scored = [
         (row, _cosine_similarity(vector, _as_vector(row.embedding))) for row in rows
     ]
