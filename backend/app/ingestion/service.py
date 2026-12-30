@@ -16,6 +16,18 @@ from app.shared.models import (
 )
 
 
+def _generated_idempotency_key(payload: InvoiceIngestionRequest) -> str:
+    # Deterministic fingerprint for duplicate-submission protection when client omits key.
+    raw = "|".join([
+        payload.invoice_number.strip().lower(),
+        payload.vendor_name.strip().lower(),
+        (payload.po_number or "").strip().lower(),
+        str(payload.amount),
+        payload.currency.strip().upper(),
+    ])
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
 async def ingest_invoice(
     session: AsyncSession,
     *,
@@ -25,12 +37,13 @@ async def ingest_invoice(
 ) -> InvoiceIngestionResponse:
     scope = "invoice_ingest"
     correlation_id = new_id("corr")
+    idempotency_key = (payload.idempotency_key or "").strip() or _generated_idempotency_key(payload)
 
     existing_key = await session.scalar(
         select(IdempotencyKey).where(
             IdempotencyKey.tenant_id == tenant_id,
             IdempotencyKey.scope == scope,
-            IdempotencyKey.key_value == payload.idempotency_key,
+            IdempotencyKey.key_value == idempotency_key,
         )
     )
     if existing_key is not None:
@@ -80,7 +93,7 @@ async def ingest_invoice(
     idem_record = IdempotencyKey(
         tenant_id=tenant_id,
         scope=scope,
-        key_value=payload.idempotency_key,
+        key_value=idempotency_key,
         resource_id=invoice.id,
     )
     session.add(idem_record)
