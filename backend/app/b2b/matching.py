@@ -141,6 +141,12 @@ async def raise_exception(
     return record
 
 
+def _line_identity(sku: str | None, item_code: str | None) -> str | None:
+    """Return a stable catalogue or supplier item identity for line matching."""
+    value = sku or item_code
+    return value.strip().casefold() if value and value.strip() else None
+
+
 async def match_invoice(
     session: AsyncSession, *, tenant_id: str, actor: str, invoice_id: str
 ) -> dict:
@@ -243,7 +249,11 @@ async def match_invoice(
     po_lines = (
         await session.scalars(select(PurchaseOrderLine).where(PurchaseOrderLine.po_id == po.id))
     ).all()
-    po_line_by_sku = {line.sku: line for line in po_lines}
+    po_line_by_identity = {
+        identity: line
+        for line in po_lines
+        if (identity := _line_identity(line.sku, line.item_code)) is not None
+    }
 
     grns = (
         await session.scalars(
@@ -261,10 +271,10 @@ async def match_invoice(
             )
         ).all()
     # Rejected quantities are excluded from matching.
-    accepted_by_sku: dict[str, list[GoodsReceiptLine]] = {}
+    accepted_by_po_line: dict[str, list[GoodsReceiptLine]] = {}
     for line in grn_lines:
         if line.accepted_qty > 0:
-            accepted_by_sku.setdefault(line.sku, []).append(line)
+            accepted_by_po_line.setdefault(line.po_line_id, []).append(line)
 
     # Quantities already billed by other active supplier invoices on the same PO.
     prior_invoices = (
@@ -278,7 +288,7 @@ async def match_invoice(
             )
         )
     ).all()
-    prior_qty_by_sku: dict[str, Decimal] = {}
+    prior_qty_by_identity: dict[str, Decimal] = {}
     if prior_invoices:
         prior_lines = (
             await session.scalars(
@@ -286,7 +296,11 @@ async def match_invoice(
             )
         ).all()
         for line in prior_lines:
-            prior_qty_by_sku[line.sku] = prior_qty_by_sku.get(line.sku, 0) + line.quantity
+            identity = _line_identity(line.sku, line.item_code)
+            if identity is not None:
+                prior_qty_by_identity[identity] = (
+                    prior_qty_by_identity.get(identity, Decimal(0)) + line.quantity
+                )
 
     reason_codes: list[str] = []
     line_reports: list[dict] = []
@@ -296,9 +310,11 @@ async def match_invoice(
     amount_tol = settings.match_amount_tolerance
 
     for inv_line in invoice_lines:
-        pol = po_line_by_sku.get(inv_line.sku)
-        receipt_lines = accepted_by_sku.get(inv_line.sku, [])
-        accepted_qty = sum((line.accepted_qty for line in receipt_lines), 0)
+        identity = _line_identity(inv_line.sku, inv_line.item_code)
+        item_ref = inv_line.sku or inv_line.item_code or f"invoice line {inv_line.line_number}"
+        pol = po_line_by_identity.get(identity) if identity is not None else None
+        receipt_lines = accepted_by_po_line.get(pol.id, []) if pol is not None else []
+        accepted_qty = sum((line.accepted_qty for line in receipt_lines), Decimal(0))
         ordered_qty = pol.ordered_qty if pol else 0
         first_grn_line = receipt_lines[0] if receipt_lines else None
         line_codes: list[str] = []
@@ -307,17 +323,17 @@ async def match_invoice(
             line_codes.append("sku_not_in_po")
             await flag(
                 "sku_not_in_po",
-                f"Invoice line {inv_line.line_number} references SKU {inv_line.sku} absent from PO {po.po_number}.",
+                f"Invoice line {inv_line.line_number} references SKU {item_ref} absent from PO {po.po_number}.",
                 invoice_line_id=inv_line.id,
                 sku=inv_line.sku,
             )
-        prior_qty = prior_qty_by_sku.get(inv_line.sku, Decimal(0))
+        prior_qty = prior_qty_by_identity.get(identity, Decimal(0))
         unbilled_accepted = accepted_qty - prior_qty
         if accepted_qty <= 0:
             line_codes.append("missing_grn")
             await flag(
                 "missing_grn",
-                f"No accepted GRN quantity for SKU {inv_line.sku} on PO {po.po_number}.",
+                f"No accepted GRN quantity for SKU {item_ref} on PO {po.po_number}.",
                 po_line_id=pol.id if pol else None,
                 invoice_line_id=inv_line.id,
                 sku=inv_line.sku,
@@ -326,7 +342,7 @@ async def match_invoice(
             line_codes.extend(["quantity_variance", "under_delivery", "over_invoicing"])
             await flag(
                 "quantity_variance",
-                f"Invoiced {inv_line.quantity} of {inv_line.sku} but only "
+                f"Invoiced {inv_line.quantity} of {item_ref} but only "
                 f"{unbilled_accepted} unbilled quantity accepted.",
                 po_line_id=pol.id if pol else None,
                 invoice_line_id=inv_line.id,
@@ -336,7 +352,7 @@ async def match_invoice(
             )
             await flag(
                 "under_delivery",
-                f"Under-delivery for {inv_line.sku}: {accepted_qty} accepted of {ordered_qty} ordered.",
+                f"Under-delivery for {item_ref}: {accepted_qty} accepted of {ordered_qty} ordered.",
                 po_line_id=pol.id if pol else None,
                 invoice_line_id=inv_line.id,
                 grn_id=first_grn_line.grn_id if first_grn_line else None,
@@ -345,7 +361,7 @@ async def match_invoice(
             )
             await flag(
                 "over_invoicing",
-                f"Over-invoicing for {inv_line.sku}: billed quantity exceeds accepted goods.",
+                f"Over-invoicing for {item_ref}: billed quantity exceeds accepted goods.",
                 po_line_id=pol.id if pol else None,
                 invoice_line_id=inv_line.id,
                 grn_id=first_grn_line.grn_id if first_grn_line else None,
@@ -358,7 +374,7 @@ async def match_invoice(
                 line_codes.append("price_variance")
                 await flag(
                     "price_variance",
-                    f"Unit price variance for {inv_line.sku} on PO {po.po_number}.",
+                    f"Unit price variance for {item_ref} on PO {po.po_number}.",
                     po_line_id=pol.id,
                     invoice_line_id=inv_line.id,
                     grn_id=first_grn_line.grn_id if first_grn_line else None,
@@ -369,7 +385,7 @@ async def match_invoice(
                 line_codes.append("tax_variance")
                 await flag(
                     "tax_variance",
-                    f"Tax rate variance for {inv_line.sku} on PO {po.po_number}.",
+                    f"Tax rate variance for {item_ref} on PO {po.po_number}.",
                     po_line_id=pol.id,
                     invoice_line_id=inv_line.id,
                     grn_id=first_grn_line.grn_id if first_grn_line else None,
@@ -390,6 +406,7 @@ async def match_invoice(
                 "invoice_line_id": inv_line.id,
                 "po_line_id": pol.id if pol else None,
                 "sku": inv_line.sku,
+                "item_code": inv_line.item_code,
                 "ordered_qty": ordered_qty,
                 "accepted_qty": accepted_qty,
                 "invoiced_qty": inv_line.quantity,
