@@ -47,8 +47,11 @@ EXPECTED_TABLES = {
     "invoices",
     "invoice_lines",
     "invoice_documents",
+    "invoice_extractions",
+    "business_rag_chunks_768",
     "invoice_corrections",
     "bill_number_counter",
+    "po_number_counter",
     "sales_orders",
     "sales_order_lines",
     "deliveries",
@@ -87,6 +90,7 @@ EXPECTED_INDEXES = {
     "ix_po_tenant_entity",
     "ix_purchase_order_lines_tenant_id",
     "ix_pol_tenant_po",
+    "ix_pol_tenant_item",
     "ix_goods_receipts_tenant_id",
     "ix_grn_tenant_po",
     "ix_goods_receipt_lines_tenant_id",
@@ -95,6 +99,12 @@ EXPECTED_INDEXES = {
     "ix_invoice_tenant_status",
     "ix_invoice_entity_supplier_number",
     "ix_invoice_tenant_bill",
+    "ix_invoice_supplier_gstin_number",
+    "ix_invoice_tenant_file_sha256",
+    "ix_invoice_extractions_tenant_id",
+    "ix_invoice_extraction_tenant_doc",
+    "ix_business_rag_chunks_768_tenant_id",
+    "ix_rag768_tenant_entity",
     "ix_invoice_lines_tenant_id",
     "ix_invl_tenant_sku",
     "ix_invoice_documents_tenant_id",
@@ -140,6 +150,7 @@ EXPECTED_UNIQUE_COLUMNS = {
     ("products", ("sku",)),
     ("purchase_orders", ("tenant_id", "po_number")),
     ("purchase_order_lines", ("po_id", "sku")),
+    ("purchase_order_lines", ("po_id", "line_number")),
     ("goods_receipts", ("tenant_id", "grn_number")),
     ("goods_receipt_lines", ("grn_id", "po_line_id")),
     ("invoices", ("tenant_id", "invoice_number")),
@@ -159,6 +170,7 @@ EXPECTED_UNIQUE_COLUMNS = {
     ("refresh_tokens", ("token_hash",)),
     ("policy_documents", ("tenant_id", "sha256")),
     ("policy_chunks", ("document_id", "chunk_index")),
+    ("business_rag_chunks_768", ("tenant_id", "entity_type", "entity_id", "chunk_index", "embedding_model")),
 }
 
 EXPECTED_UNIQUE_CONSTRAINTS = {
@@ -167,6 +179,7 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
     "uq_products_sku",
     "uq_po_tenant_number",
     "uq_pol_po_sku",
+    "uq_pol_po_line_number",
     "uq_grn_tenant_number",
     "uq_grl_grn_po_line",
     "uq_invoice_tenant_number",
@@ -186,6 +199,7 @@ EXPECTED_UNIQUE_CONSTRAINTS = {
     "uq_refresh_token_hash",
     "uq_policy_doc_tenant_sha256",
     "uq_policy_chunk_document_index",
+    "uq_rag768_tenant_entity_chunk",
 }
 
 POSTGRES_TEST_URL = os.getenv("TEST_POSTGRES_DATABASE_URL")

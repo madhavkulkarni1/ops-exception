@@ -43,9 +43,33 @@ class Settings(BaseSettings):
     openai_chat_model: str = "gpt-4.1-mini"
     policy_embedding_dimensions: int = 1536
 
+    # Local Ollama embeddings and authenticated chat proxy.
+    # Embeddings use `/api/embed` with the 768-dimensional nomic-embed-text model.
+    # Chat uses the narrow authenticated proxy (`POST /v1/chat/completions`).
+    ollama_embed_base_url: str = "http://127.0.0.1:11434"
+    ollama_embed_model: str = "nomic-embed-text:latest"
+    ollama_embed_model_id: str = "0a109f422b47"
+    ollama_embed_dimensions: int = 768
+    ollama_embed_token: SecretStr | None = None
+    ollama_chat_base_url: str = "http://127.0.0.1:11435"
+    ollama_chat_model: str = "qwen3.5:4b-fast"
+    ollama_chat_token: SecretStr | None = None
+    ollama_timeout_seconds: float = 30.0
+    ollama_chat_timeout_seconds: float = 90.0
+
+    # General PDF invoice extraction: deterministic first, OCR for scans,
+    # optional LLM only for ambiguous/missing fields.
+    ocr_enabled: bool = True
+    ocr_dpi: int = 200
+    ocr_language: str = "eng"
+    tesseract_cmd: str | None = None
+    invoice_llm_fallback_enabled: bool = True
+    invoice_min_text_chars_per_page: int = 40
+
     # B2B procurement, document storage, three-way matching and monitoring.
     document_storage_dir: Path = (BACKEND_DIR / "documents").resolve()
     bill_number_sequence_start: int = 1001
+    po_number_sequence_start: int = 1
     match_qty_tolerance: Decimal = Decimal("0.000")
     match_price_tolerance: Decimal = Decimal("0.01")
     match_tax_rate_tolerance: Decimal = Decimal("0.001")
@@ -70,7 +94,16 @@ class Settings(BaseSettings):
     bootstrap_admin_email: str | None = None
     bootstrap_admin_password: SecretStr | None = None
 
-    @field_validator("bootstrap_admin_email", "bootstrap_admin_password", "checkpoint_database_url", "openai_api_key", mode="before")
+    @field_validator(
+        "bootstrap_admin_email",
+        "bootstrap_admin_password",
+        "checkpoint_database_url",
+        "openai_api_key",
+        "ollama_embed_token",
+        "ollama_chat_token",
+        "tesseract_cmd",
+        mode="before",
+    )
     @classmethod
     def _empty_string_to_none(cls, value):
         if isinstance(value, str) and not value.strip():

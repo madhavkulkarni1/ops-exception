@@ -8,11 +8,15 @@ import {
   fetchTraceSpans, fetchUsers, ingestAndEvaluateInvoice, login, logout, resolveApprovalTask, updateUserRole,
 } from "@/lib/api/api";
 import VendorManagement from "@/components/VendorManagement";
+import PurchaseOrderManagement from "@/components/PurchaseOrderManagement";
+import InvoiceComparisonPanel from "@/components/InvoiceComparisonPanel";
 
-type Tab = "overview" | "invoices" | "vendors" | "exceptions" | "approvals" | "audit" | "intake" | "users";
+type Tab = "overview" | "invoices" | "purchase-orders" | "comparison" | "vendors" | "exceptions" | "approvals" | "audit" | "intake" | "users";
 const tabs: { id: Tab; label: string; mark: string; permission?: string }[] = [
   { id: "overview", label: "Overview", mark: "◫" },
   { id: "invoices", label: "Invoices", mark: "▤" },
+  { id: "purchase-orders", label: "Purchase Orders", mark: "▣", permission: "b2b:view" },
+  { id: "comparison", label: "PO vs Invoice", mark: "⇄", permission: "b2b:view" },
   { id: "vendors", label: "Vendors", mark: "◈", permission: "b2b:view" },
   { id: "exceptions", label: "Exceptions", mark: "⚑" },
   { id: "approvals", label: "Approvals", mark: "✓", permission: "approvals:view" },
@@ -94,7 +98,7 @@ export default function OpsConsolePage() {
   const [rawNotes, setRawNotes] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [routingCode, setRoutingCode] = useState("");
-  const [idempotencyKey, setIdempotencyKey] = useState(() => `idem-${Date.now()}`);
+  // Idempotency is generated server-side; kept only for optional diagnostics.
 
   // Stage 3: exception queue + investigation
   const [exceptions, setExceptions] = useState<ExceptionQueueItem[]>([]);
@@ -112,6 +116,9 @@ export default function OpsConsolePage() {
   const [exceptionLoading, setExceptionLoading] = useState(false);
   const [exceptionError, setExceptionError] = useState<string | null>(null);
   const [selectedExceptionId, setSelectedExceptionId] = useState("");
+  const [focusedExceptionId, setFocusedExceptionId] = useState("");
+  const [comparisonInvoiceId, setComparisonInvoiceId] = useState("");
+  const [vendorVersion, setVendorVersion] = useState(0);
   const [exceptionDetail, setExceptionDetail] = useState<ExceptionDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -320,12 +327,12 @@ export default function OpsConsolePage() {
     e.preventDefault(); setBusy(true); setBusyText("Submitting invoice and evaluating policy"); setError(""); setNotice("");
     try {
       const result = await ingestAndEvaluateInvoice({
-        idempotency_key: idempotencyKey.trim(), invoice_number: invoiceNumber.trim(),
+        invoice_number: invoiceNumber.trim(),
         vendor_name: vendorName.trim(), po_number: poNumber.trim() || null, amount,
         currency, sender_email: senderEmail.trim() || null, raw_notes: rawNotes.trim() || null,
       }, { bank_account: bankAccount.trim() || undefined, routing_code: routingCode.trim() || undefined });
       setNotice(`Invoice ${result.ingestion.invoice_number} submitted. Evaluation: ${result.evaluation.status}.`);
-      setIdempotencyKey(`idem-${Date.now()}`); await loadData(); setTab("invoices");
+      await loadData(); setTab("invoices");
     } catch (e) {
       handleRequestError(e, "Invoice submission failed.", setError, handleUnauthorized);
     } finally { setBusy(false); }
@@ -449,12 +456,42 @@ export default function OpsConsolePage() {
           </div>
         </>}
 
-        {tab === "invoices" && <><div className="page-intro"><div><h2>Invoice ledger</h2><p>Search and review ingested invoice records.</p></div>{canIngest && <button className="button button-primary" onClick={() => setTab("intake")}>＋ New invoice</button>}</div>
-          <section className="panel"><div className="toolbar"><input aria-label="Search invoices" placeholder="Search invoice, vendor, PO or ID…" value={query} onChange={e => setQuery(e.target.value)} /><select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All statuses</option>{[...new Set(invoices.map(x => x.status))].map(s => <option key={s} value={s}>{s.replaceAll("_", " ")}</option>)}</select><span className="result-count">{filtered.length} records</span></div><InvoiceTable rows={filtered} onSelect={id => { setSelectedId(id); if (canViewAudit) setTab("audit"); else setTab("invoices"); }} />{filtered.length === 0 && <Empty title="No matching invoices" detail="Try another search or status filter." />}</section>
+        {tab === "invoices" && <><div className="page-intro"><div><h2>Invoice ledger</h2><p>Search and review ingested invoice records.</p></div><div style={{ display: "flex", gap: 8 }}>{user.permissions.includes("b2b:view") && <button className="button button-secondary" onClick={() => setTab("comparison")}>⇄ PO vs invoice comparison</button>}{canIngest && <button className="button button-primary" onClick={() => setTab("intake")}>＋ New invoice</button>}</div></div>
+          <section className="panel"><div className="toolbar"><input aria-label="Search invoices" placeholder="Search invoice, vendor, PO or ID…" value={query} onChange={e => setQuery(e.target.value)} /><select value={filter} onChange={e => setFilter(e.target.value)}><option value="all">All statuses</option>{[...new Set(invoices.map(x => x.status))].map(s => <option key={s} value={s}>{s.replaceAll("_", " ")}</option>)}</select><span className="result-count">{filtered.length} records</span></div><InvoiceTable rows={filtered} onSelect={id => { setSelectedId(id); if (canViewAudit) setTab("audit"); else setTab("invoices"); }} onCompare={id => { setComparisonInvoiceId(id); setTab("comparison"); }} />{filtered.length === 0 && <Empty title="No matching invoices" detail="Try another search or status filter." />}</section>
         </>}
 
+        {tab === "purchase-orders" && user.permissions.includes("b2b:view") && (
+          <PurchaseOrderManagement
+            user={user}
+            vendorVersion={vendorVersion}
+            onUnauthorized={handleUnauthorized}
+            onOpenComparison={(id) => { setComparisonInvoiceId(id); setTab("comparison"); }}
+            onRegisteredVendorCreated={() => setVendorVersion((v) => v + 1)}
+          />
+        )}
+
+        {tab === "comparison" && user.permissions.includes("b2b:view") && (
+          <InvoiceComparisonPanel
+            user={user}
+            invoiceId={comparisonInvoiceId}
+            onSelectInvoice={(id) => { setComparisonInvoiceId(id); setSelectedId(id); }}
+            onSelectPo={() => setTab("purchase-orders")}
+            onSelectException={(exceptionId, invoiceId) => {
+              setFocusedExceptionId(exceptionId);
+              setSelectedExceptionId(invoiceId);
+              setExceptionPage(1);
+              setTab("exceptions");
+            }}
+            onUnauthorized={handleUnauthorized}
+          />
+        )}
+
         {tab === "vendors" && user.permissions.includes("b2b:view") && (
-          <VendorManagement user={user} onUnauthorized={handleUnauthorized} />
+          <VendorManagement
+            user={user}
+            onUnauthorized={handleUnauthorized}
+            onVendorCreated={() => setVendorVersion((v) => v + 1)}
+          />
         )}
 
         {tab === "exceptions" && <>
@@ -501,6 +538,7 @@ export default function OpsConsolePage() {
 
           <section className="panel detail-panel">
             <div className="panel-heading"><div><h3>Exception investigation</h3><p>Invoice details, policy evaluation, evidence, and sanitized notes.</p></div>{exceptionDetail && <Status value={exceptionDetail.invoice.status} />}</div>
+            {focusedExceptionId && <div className="alert alert-success"><b>Linked exception</b><span>{focusedExceptionId}</span><button onClick={() => setFocusedExceptionId("")}>×</button></div>}
             {detailError && <div className="alert alert-error"><b>Could not load investigation</b><span>{detailError}</span></div>}
             {detailLoading ? <div className="loading-bar"><span />Loading investigation details</div>
               : !exceptionDetail ? <Empty title="No exception selected" detail="Select an exception from the queue to inspect it." />
@@ -607,7 +645,7 @@ export default function OpsConsolePage() {
           {selectedInvoice && <div className="section-grid"><section className="panel"><div className="panel-heading"><div><h3>Audit events</h3><p>Redacted event details</p></div></div>{auditBusy ? <Empty title="Loading audit events…" detail="Fetching invoice audit history." /> : audit.length ? audit.map(x => <div className="event-row" key={x.id}><b>{x.action}</b><span>{x.actor} · {x.entity_type} · {x.entity_id}</span><p>{x.detail_redacted}</p></div>) : <Empty title="No audit events returned" detail="The selected invoice has no available audit entries." />}</section><section className="panel"><div className="panel-heading"><div><h3>Trace spans</h3><p>Execution telemetry</p></div></div>{auditBusy ? <Empty title="Loading trace spans…" detail="Fetching trace information." /> : traces.length ? traces.map(x => <div className="event-row" key={x.id}><b>{x.span_name} <Status value={x.status} /></b><span>{x.correlation_id}</span><p>{x.summary_redacted}</p></div>) : <Empty title="No trace spans returned" detail="No trace information is available for this invoice." />}</section></div>}
         </>}
 
-        {tab === "intake" && canIngest && <><div className="page-intro"><div><h2>Invoice intake</h2><p>Submit an invoice for ingestion and policy evaluation.</p></div></div><section className="panel form-panel"><form onSubmit={intake}><div className="form-grid"><Field label="Invoice number" required value={invoiceNumber} onChange={setInvoiceNumber} /><Field label="Vendor name" required value={vendorName} onChange={setVendorName} /><Field label="Purchase order" value={poNumber} onChange={setPoNumber} /><Field label="Amount" required value={amount} onChange={setAmount} type="number" /><label className="field"><span>Currency</span><select value={currency} onChange={e => setCurrency(e.target.value)}><option>USD</option><option>INR</option><option>EUR</option><option>GBP</option></select></label><Field label="Sender email" value={senderEmail} onChange={setSenderEmail} type="email" /><Field label="Bank account" value={bankAccount} onChange={setBankAccount} /><Field label="Routing code" value={routingCode} onChange={setRoutingCode} /></div><label className="field"><span>Invoice notes</span><textarea value={rawNotes} onChange={e => setRawNotes(e.target.value)} placeholder="Enter invoice context or notes…" /></label><Field label="Idempotency key" required value={idempotencyKey} onChange={setIdempotencyKey} /><div className="form-footer"><p>Submission triggers ingestion followed by workflow evaluation.</p><button className="button button-primary" type="submit" disabled={busy || !invoiceNumber.trim() || !vendorName.trim() || !amount.trim() || !idempotencyKey.trim()}>Submit and evaluate invoice →</button></div></form></section></>}
+        {tab === "intake" && canIngest && <><div className="page-intro"><div><h2>Invoice intake</h2><p>Submit an invoice for ingestion and policy evaluation.</p></div></div><section className="panel form-panel"><form onSubmit={intake}><div className="form-grid"><Field label="Invoice number" required value={invoiceNumber} onChange={setInvoiceNumber} /><Field label="Vendor name" required value={vendorName} onChange={setVendorName} /><Field label="Purchase order" value={poNumber} onChange={setPoNumber} /><Field label="Amount" required value={amount} onChange={setAmount} type="number" /><label className="field"><span>Currency</span><select value={currency} onChange={e => setCurrency(e.target.value)}><option>USD</option><option>INR</option><option>EUR</option><option>GBP</option></select></label><Field label="Sender email" value={senderEmail} onChange={setSenderEmail} type="email" /><Field label="Bank account" value={bankAccount} onChange={setBankAccount} /><Field label="Routing code" value={routingCode} onChange={setRoutingCode} /></div><label className="field"><span>Invoice notes</span><textarea value={rawNotes} onChange={e => setRawNotes(e.target.value)} placeholder="Enter invoice context or notes…" /></label><div className="form-footer"><p>Submission triggers ingestion followed by workflow evaluation. Duplicate submissions are detected automatically.</p><button className="button button-primary" type="submit" disabled={busy || !invoiceNumber.trim() || !vendorName.trim() || !amount.trim()}>Submit and evaluate invoice →</button></div></form></section></>}
 
         {tab === "users" && canManageUsers && <>
           <div className="page-intro"><div><h2>User management</h2><p>Create users and assign roles inside {user.tenant_id}.</p></div></div>
@@ -636,7 +674,7 @@ function Metric({ label, value, hint, mark }: { label: string; value: number; hi
 function Field({ label, value, onChange, required, type = "text" }: { label: string; value: string; onChange: (v: string) => void; required?: boolean; type?: string }) {
   return <label className="field"><span>{label}{required ? " *" : ""}</span><input type={type} required={required} value={value} onChange={e => onChange(e.target.value)} /></label>;
 }
-function InvoiceTable({ rows, onSelect }: { rows: InvoiceItemItem[]; onSelect: (id: string) => void }) {
+function InvoiceTable({ rows, onSelect, onCompare }: { rows: InvoiceItemItem[]; onSelect: (id: string) => void; onCompare?: (id: string) => void }) {
   if (!rows.length) return null;
-  return <div className="table-wrap"><table><thead><tr><th>Invoice</th><th>Vendor</th><th>PO number</th><th>Amount</th><th>Status</th><th>Created</th><th /></tr></thead><tbody>{rows.map(x => <tr key={x.id}><td><b>{x.invoice_number}</b><small className="sub-id">{x.id}</small></td><td>{x.vendor_name}</td><td>{x.po_number || "—"}</td><td className="amount-cell">{money(x.amount, x.currency)}</td><td><Status value={x.status} /></td><td>{x.created_at ? new Date(x.created_at).toLocaleDateString() : "—"}</td><td><button className="row-link" onClick={() => onSelect(x.id)}>Details →</button></td></tr>)}</tbody></table></div>;
+  return <div className="table-wrap"><table><thead><tr><th>Invoice</th><th>Vendor</th><th>PO number</th><th>Amount</th><th>Status</th><th>Created</th><th /></tr></thead><tbody>{rows.map(x => <tr key={x.id}><td><b>{x.invoice_number}</b><small className="sub-id">{x.id}</small></td><td>{x.vendor_name}</td><td>{x.po_number || "—"}</td><td className="amount-cell">{money(x.amount, x.currency)}</td><td><Status value={x.status} /></td><td>{x.created_at ? new Date(x.created_at).toLocaleDateString() : "—"}</td><td style={{ display: "flex", gap: 6 }}>{onCompare && <button className="row-link" onClick={() => onCompare(x.id)}>Compare</button>}<button className="row-link" onClick={() => onSelect(x.id)}>Details →</button></td></tr>)}</tbody></table></div>;
 }

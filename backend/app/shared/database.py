@@ -1,4 +1,5 @@
 import logging
+import re
 from collections.abc import AsyncGenerator
 
 from sqlalchemy import UniqueConstraint, inspect, text
@@ -119,6 +120,81 @@ def _sqlite_index_info(connection: Connection, table_name: str) -> list[tuple[st
     return indexes
 
 
+_RELAX_SQLITE_NULLABLE = {
+    ("invoice_lines", "sku"),
+    ("purchase_order_lines", "sku"),
+}
+
+
+def _relax_sqlite_column_nullability(connection: Connection, table_name: str, column_name: str) -> bool:
+    """Relax NOT NULL on a single SQLite column by rebuilding the table in place.
+
+    SQLite cannot ALTER COLUMN NULLABILITY directly. This preserves every row,
+    explicit index and the table name (so foreign keys in other tables stay valid).
+    """
+    row = connection.execute(
+        text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :name"),
+        {"name": table_name},
+    ).first()
+    if row is None or not row[0]:
+        return False
+    ddl = str(row[0])
+    column_info = connection.execute(
+        text(f"PRAGMA table_info({_quote_sqlite_identifier(table_name)})")
+    ).all()
+    target = next((info for info in column_info if info[1] == column_name), None)
+    if target is None or not target[3]:
+        return False
+
+    relaxed_ddl, count = re.subn(
+        r"(?im)^(\s*\"?" + re.escape(column_name) + r"\"?\s+(?:VARCHAR\(\d+\)|TEXT)[^,\n]*?)\s+NOT\s+NULL",
+        r"\1",
+        ddl,
+        count=1,
+    )
+    if count != 1:
+        raise RuntimeError(f"Could not safely relax NOT NULL on {table_name}.{column_name}.")
+    tmp_name = f"_opsex_nullable_{table_name}"
+    renamed_ddl, count = re.subn(
+        r"(?i)(CREATE\s+TABLE\s+)([\"\[`]?)" + re.escape(table_name) + r"\2",
+        r'\g<1>"' + tmp_name + '"',
+        relaxed_ddl,
+        count=1,
+    )
+    if count != 1:
+        raise RuntimeError(f"Could not rebuild SQLite table {table_name}.")
+    indexes = connection.execute(
+        text(
+            "SELECT sql FROM sqlite_master "
+            "WHERE type = 'index' AND tbl_name = :name AND sql IS NOT NULL"
+        ),
+        {"name": table_name},
+    ).all()
+
+    columns_sql = ", ".join(_quote_sqlite_identifier(str(info[1])) for info in column_info)
+    try:
+        connection.execute(text(renamed_ddl))
+        connection.execute(
+            text(
+                f"INSERT INTO {_quote_sqlite_identifier(tmp_name)} ({columns_sql}) "
+                f"SELECT {columns_sql} FROM {_quote_sqlite_identifier(table_name)}"
+            )
+        )
+        connection.execute(text(f"DROP TABLE {_quote_sqlite_identifier(table_name)}"))
+        connection.execute(
+            text(
+                f"ALTER TABLE {_quote_sqlite_identifier(tmp_name)} "
+                f"RENAME TO {_quote_sqlite_identifier(table_name)}"
+            )
+        )
+        for (index_sql,) in indexes:
+            connection.execute(text(str(index_sql)))
+    except Exception:
+        connection.execute(text(f"DROP TABLE IF EXISTS {_quote_sqlite_identifier(tmp_name)}"))
+        raise
+    return True
+
+
 def upgrade_sqlite_schema(connection: Connection) -> dict[str, list[str]]:
     """Add missing model columns and indexes to an existing SQLite database.
 
@@ -130,7 +206,16 @@ def upgrade_sqlite_schema(connection: Connection) -> dict[str, list[str]]:
 
     inspector = inspect(connection)
     existing_tables = set(inspector.get_table_names())
-    report: dict[str, list[str]] = {"added_columns": [], "added_indexes": []}
+    report: dict[str, list[str]] = {"added_columns": [], "added_indexes": [], "relaxed_columns": []}
+
+    for table_name, column_name in sorted(_RELAX_SQLITE_NULLABLE):
+        if table_name in existing_tables and _relax_sqlite_column_nullability(
+            connection, table_name, column_name
+        ):
+            report["relaxed_columns"].append(f"{table_name}.{column_name}")
+
+    inspector = inspect(connection)
+    existing_tables = set(inspector.get_table_names())
 
     for table in Base.metadata.sorted_tables:
         if table.name not in existing_tables:
@@ -196,6 +281,22 @@ def upgrade_sqlite_schema(connection: Connection) -> dict[str, list[str]]:
     return report
 
 
+async def _ensure_sqlite_counters(connection: Connection) -> None:
+    # Ensure numbering counters exist for dev sqlite DBs.
+    connection.execute(text(
+        "CREATE TABLE IF NOT EXISTS po_number_counter (id INTEGER PRIMARY KEY, next_value INTEGER NOT NULL)"
+    ))
+    connection.execute(text(
+        "INSERT INTO po_number_counter (id, next_value) VALUES (1, 1) ON CONFLICT(id) DO NOTHING"
+    ))
+    connection.execute(text(
+        "CREATE TABLE IF NOT EXISTS bill_number_counter (id INTEGER PRIMARY KEY, next_value INTEGER NOT NULL)"
+    ))
+    connection.execute(text(
+        "INSERT INTO bill_number_counter (id, next_value) VALUES (1, 1001) ON CONFLICT(id) DO NOTHING"
+    ))
+
+
 async def initialize_database() -> None:
     """Check connectivity and prepare the schema.
 
@@ -209,11 +310,13 @@ async def initialize_database() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             report = await conn.run_sync(upgrade_sqlite_schema)
-            if report["added_columns"] or report["added_indexes"]:
+            await conn.run_sync(_ensure_sqlite_counters)
+            if report["added_columns"] or report["added_indexes"] or report["relaxed_columns"]:
                 logger.info(
-                    "SQLite schema upgraded: %d column(s), %d index(es) added.",
+                    "SQLite schema upgraded: %d column(s), %d index(es) added, %d constraint(s) relaxed.",
                     len(report["added_columns"]),
                     len(report["added_indexes"]),
+                    len(report["relaxed_columns"]),
                 )
 
 

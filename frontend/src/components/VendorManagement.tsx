@@ -56,9 +56,11 @@ function toBase64(buffer: ArrayBuffer): string {
 export default function VendorManagement({
   user,
   onUnauthorized,
+  onVendorCreated,
 }: {
   user: CurrentUser;
   onUnauthorized: () => void;
+  onVendorCreated?: () => void;
 }) {
   const canManage = user.permissions.includes("b2b:manage");
   const [vendors, setVendors] = useState<VendorProfile[]>([]);
@@ -199,6 +201,7 @@ export default function VendorManagement({
       setCreateErrors({});
       await loadVendors();
       setSelectedId(created.id);
+      onVendorCreated?.();
     } catch (e) {
       handleError(e, "Could not create vendor.");
     } finally {
@@ -335,7 +338,7 @@ export default function VendorManagement({
               setCreateErrors({});
             }}
           >
-            {showCreate ? "Close form" : "＋ New vendor"}
+            {showCreate ? "Close form" : "＋ Register New Vendor"}
           </button>
         )}
       </div>
