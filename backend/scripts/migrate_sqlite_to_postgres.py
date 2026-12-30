@@ -199,6 +199,10 @@ def _missing_column_default(column) -> Any:
         "CURRENT_DATE",
         "CURRENT_TIME",
     }:
+        # Legacy SQLite tables may predate updated_at. Materialize the
+        # timestamp default once in the snapshot rather than rejecting rows.
+        if isinstance(column.type, DateTime) and parsed.upper() == "CURRENT_TIMESTAMP":
+            return datetime.now(timezone.utc)
         return _UNSUPPORTED
     return _convert_value(column, parsed)
 
