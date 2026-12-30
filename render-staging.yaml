@@ -65,11 +65,11 @@ databases:
     databaseName: ops_exception
     user: madhav
     ipAllowList:
-      - cidrBlock: 216.24.60.108/32
-        description: ""
-      - cidrBlock: 216.24.60.109/32
-        description: ""
-      - cidrBlock: 216.24.60.110/32
-        description: ""
-      - cidrBlock: 223.191.89.58/32
-        description: ""
+      - source: 216.24.60.108/32
+        description: Render egress
+      - source: 216.24.60.109/32
+        description: Render egress
+      - source: 216.24.60.110/32
+        description: Render egress
+      - source: 223.191.89.58/32
+        description: Current client
