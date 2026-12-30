@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.shared.config import settings
 from app.shared.database import Base
 
 
@@ -147,13 +148,17 @@ class PurchaseOrderLine(Base):
     __tablename__ = "purchase_order_lines"
     __table_args__ = (
         UniqueConstraint("po_id", "sku", name="uq_pol_po_sku"),
+        UniqueConstraint("po_id", "line_number", name="uq_pol_po_line_number"),
         Index("ix_pol_tenant_po", "tenant_id", "po_id"),
+        Index("ix_pol_tenant_item", "tenant_id", "item_code"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("pol"))
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     po_id: Mapped[str] = mapped_column(String(64), ForeignKey("purchase_orders.id"), nullable=False)
-    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    line_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sku: Mapped[str | None] = mapped_column(String(32), ForeignKey("products.sku"), nullable=True)
+    item_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     ordered_qty: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
     accepted_qty: Mapped[Decimal] = mapped_column(
@@ -169,6 +174,7 @@ class PurchaseOrderLine(Base):
     line_subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     line_tax: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    delivery_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
@@ -229,10 +235,48 @@ class InvoiceDocument(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
+class InvoiceExtraction(Base):
+    """Persisted field-level PDF extraction draft with confidence and page provenance."""
+
+    __tablename__ = "invoice_extractions"
+    __table_args__ = (Index("ix_invoice_extraction_tenant_doc", "tenant_id", "document_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("iext"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    document_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("invoice_documents.id"), nullable=False
+    )
+    extraction_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="digital", default="digital"
+    )  # digital | ocr | hybrid
+    provider: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="deterministic", default="deterministic"
+    )  # deterministic | llm_assisted
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="pending_review", default="pending_review"
+    )
+    fields_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    lines_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    warnings_json: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    duplicate_of_invoice_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    overall_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
 class BillNumberCounter(Base):
     """Portable single-row counter; PostgreSQL uses global_bill_number_seq instead."""
 
     __tablename__ = "bill_number_counter"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    next_value: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class PONumberCounter(Base):
+    """Portable single-row counter; PostgreSQL uses global_po_number_seq instead."""
+
+    __tablename__ = "po_number_counter"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     next_value: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -246,6 +290,8 @@ class Invoice(Base):
         Index("ix_invoice_tenant_status", "tenant_id", "status"),
         Index("ix_invoice_entity_supplier_number", "tenant_id", "entity_id", "supplier_invoice_number"),
         Index("ix_invoice_tenant_bill", "tenant_id", "bill_number"),
+        Index("ix_invoice_supplier_gstin_number", "tenant_id", "supplier_gstin", "supplier_invoice_number"),
+        Index("ix_invoice_tenant_file_sha256", "tenant_id", "file_sha256"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("inv"))
@@ -283,6 +329,14 @@ class Invoice(Base):
         Integer, nullable=False, server_default="0", default=0
     )
     registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    supplier_gstin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    buyer_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    buyer_gstin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    extraction_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("invoice_extractions.id"), nullable=True
+    )
+    extraction_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
 
 
 class InvoiceLine(Base):
@@ -296,7 +350,8 @@ class InvoiceLine(Base):
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     invoice_id: Mapped[str] = mapped_column(String(64), ForeignKey("invoices.id"), nullable=False)
     line_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    sku: Mapped[str] = mapped_column(String(32), ForeignKey("products.sku"), nullable=False)
+    sku: Mapped[str | None] = mapped_column(String(32), ForeignKey("products.sku"), nullable=True)
+    item_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
     quantity: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
     unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
@@ -304,6 +359,8 @@ class InvoiceLine(Base):
     subtotal: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     tax_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    extraction_confidence: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    page_refs: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
 
 class InvoiceCorrection(Base):
@@ -692,6 +749,53 @@ class PolicyChunk(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(
         JSON().with_variant(Vector(384), "postgresql"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class BusinessRAGChunk768(Base):
+    """Model-specific 768-dimension chunks for invoice/PO retrieval.
+
+    Stored separately from PolicyChunk (1536) so PostgreSQL HNSW indexes never
+    mix embedding dimensions or models. SQLite stores JSON vectors.
+    """
+
+    __tablename__ = "business_rag_chunks_768"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "entity_type",
+            "entity_id",
+            "chunk_index",
+            "embedding_model",
+            name="uq_rag768_tenant_entity_chunk",
+        ),
+        Index("ix_rag768_tenant_entity", "tenant_id", "entity_type", "entity_id"),
+        Index(
+            "ix_rag768_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("rag"))
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False)  # invoice | purchase_order
+    entity_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    section: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_model: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=settings.ollama_embed_model
+    )
+    embedding_provider: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="ollama", default="ollama"
+    )
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    embedding: Mapped[list[float]] = mapped_column(
+        JSON().with_variant(Vector(768), "postgresql"),
         nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
