@@ -763,10 +763,14 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
         if po
         else []
     )
-    po_line_by_sku = {line.sku: line for line in po_lines if line.sku}
+    po_line_by_identity = {
+        identity: line
+        for line in po_lines
+        for identity in _line_identities(line.sku, line.item_code)
+    }
 
     grns: list[GoodsReceipt] = []
-    grn_qty_by_sku: dict[str, Decimal] = {}
+    grn_qty_by_po_line: dict[str, Decimal] = {}
     if po:
         grns = (
             await session.scalars(
@@ -784,8 +788,9 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
                 )
             ).all()
             for gl in grn_lines:
-                grn_qty_by_sku[gl.sku] = grn_qty_by_sku.get(gl.sku, Decimal(0)) + (
-                    gl.accepted_qty or Decimal(0)
+                grn_qty_by_po_line[gl.po_line_id] = (
+                    grn_qty_by_po_line.get(gl.po_line_id, Decimal(0))
+                    + (gl.accepted_qty or Decimal(0))
                 )
 
     # Expected header amounts are computed from the PO lines for the quantities
@@ -793,7 +798,11 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
     expected_subtotal = Decimal("0.00")
     expected_tax = Decimal("0.00")
     for il in inv_lines:
-        pl = po_line_by_sku.get(il.sku)
+        identity = next(
+            (key for key in _line_identities(il.sku, il.item_code) if key in po_line_by_identity),
+            None,
+        )
+        pl = po_line_by_identity.get(identity) if identity is not None else None
         if pl is None:
             continue
         line_sub = (il.quantity * pl.unit_price).quantize(_MONEY)
@@ -848,11 +857,19 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
         codes.append("po_mismatch")
 
     for il in inv_lines:
-        pl = po_line_by_sku.get(il.sku)
-        accepted = grn_qty_by_sku.get(il.sku)
+        identity = next(
+            (key for key in _line_identities(il.sku, il.item_code) if key in po_line_by_identity),
+            None,
+        )
+        pl = po_line_by_identity.get(identity) if identity is not None else None
+        accepted = grn_qty_by_po_line.get(pl.id) if pl is not None else None
         line_codes: list[str] = []
         check_specs = [
-            _field_check("sku", pl.sku if pl else None, il.sku),
+            _field_check(
+                "sku",
+                (pl.sku or pl.item_code) if pl else None,
+                il.sku or il.item_code,
+            ),
             _field_check(
                 "description",
                 pl.description if pl else None,
@@ -921,6 +938,7 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
                 "invoice_line_id": il.id,
                 "po_line_id": pl.id if pl else None,
                 "sku": il.sku,
+                "item_code": il.item_code,
                 "description": il.description,
                 "invoiced_qty": str(il.quantity),
                 "ordered_qty": str(pl.ordered_qty) if pl else None,
@@ -1021,7 +1039,9 @@ async def build_invoice_comparison(session: AsyncSession, *, tenant_id: str, inv
         "status": "recorded" if grns else "missing",
         "grn_ids": [grn.id for grn in grns],
         "grn_numbers": [grn.grn_number for grn in grns],
-        "accepted_qty_by_sku": {sku: str(qty) for sku, qty in grn_qty_by_sku.items()},
+        "accepted_qty_by_po_line": {
+            po_line_id: str(qty) for po_line_id, qty in grn_qty_by_po_line.items()
+        },
     }
 
     return {
