@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime, timezone
 from decimal import Decimal
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.b2b.business_rag import index_invoice_from_db
 from app.shared.config import redact_text, settings
+from app.shared.ollama import OllamaClientError
 from app.shared.models import (
     AuditEvent,
     ExceptionRecord,
@@ -26,6 +29,7 @@ from app.shared.models import (
     new_id,
 )
 
+logger = logging.getLogger("opsexception.matching")
 _MONEY = Decimal("0.01")
 
 _SEVERITY = {
@@ -240,6 +244,10 @@ async def match_invoice(
         invoice.match_status = "exception"
         invoice.status = "exception"
         await session.commit()
+        try:
+            await index_invoice_from_db(session, tenant_id=tenant_id, invoice_id=invoice.id)
+        except OllamaClientError as exc:
+            logger.warning("Invoice RAG refresh unavailable after matching: %s", exc)
         comparison = await build_invoice_comparison(session, tenant_id=tenant_id, invoice_id=invoice.id)
         return {
             "status": "exception",
@@ -545,6 +553,10 @@ async def match_invoice(
         )
     )
     await session.commit()
+    try:
+        await index_invoice_from_db(session, tenant_id=tenant_id, invoice_id=invoice.id)
+    except OllamaClientError as exc:
+        logger.warning("Invoice RAG refresh unavailable after matching: %s", exc)
     comparison = await build_invoice_comparison(session, tenant_id=tenant_id, invoice_id=invoice.id)
     return {
         "status": status,
