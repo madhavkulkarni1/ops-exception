@@ -355,16 +355,16 @@ async def create_goods_receipt(
                 status_code=400,
             )
         seen_po_line_ids.add(po_line.id)
-        if item.sku and po_line.sku and item.sku.casefold() != po_line.sku.casefold():
+        if item_sku and po_line.sku and item_sku.casefold() != po_line.sku.casefold():
             raise DomainError(
                 title="Bad Request",
                 detail="Receipt SKU does not match the purchase order line.",
                 status_code=400,
             )
         if (
-            item.item_code
+            item_code
             and po_line.item_code
-            and item.item_code.casefold() != po_line.item_code.casefold()
+            and item_code.casefold() != po_line.item_code.casefold()
         ):
             raise DomainError(
                 title="Bad Request",
