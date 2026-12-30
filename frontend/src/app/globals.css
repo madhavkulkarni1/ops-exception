@@ -173,6 +173,17 @@ td select { border: 1px solid #e1e6ed; border-radius: 6px; padding: 5px 7px; fon
 .vendor-history h5 { margin: 12px 0 4px; color: #344054; font-size: 10px; font-weight: 750; text-transform: uppercase; letter-spacing: .05em; }
 .vendor-history h5:first-child { margin-top: 0; }
 .field-error { display: block; margin-top: 4px; color: #c34e48; font-size: 9px; }
+.totals-preview { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; font-size: 11px; color: #475467; }
+.totals-preview b { color: #101828; margin-left: 4px; }
+.compare-check { display: inline-block; padding: 3px 7px; border-radius: 6px; font-size: 9px; font-weight: 700; white-space: nowrap; }
+.compare-matched { background: #ecfdf3; color: #027a48; }
+.compare-mismatched { background: #fef3f2; color: #b42318; }
+.compare-neutral { background: #f2f4f7; color: #475467; }
+.compare-row-matched td { background: #fbfefc; }
+.compare-row-mismatched td { background: #fff8f7; }
+@media (max-width: 900px) { .vendor-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); } .vendor-upload-row { grid-template-columns: 1fr; align-items: stretch; } }
+
+/* AI investigation presentation */
 .policy-requirement { margin: 6px 0 0; color: #263b5e; font-size: 10px; font-weight: 700; line-height: 1.5; }
 .ai-section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
 .ai-section-head h4 { margin: 0; }
