@@ -3,10 +3,10 @@ previews:
 
 services:
   - type: web
-    name: ops-exception-staging-backend
+    name: ops-exception-backend-kqj5
     runtime: docker
     plan: free
-    region: singapore
+    region: oregon
     branch: deploy/staging-rag
     rootDir: backend
     dockerfilePath: ./Dockerfile
@@ -17,7 +17,7 @@ services:
     envVars:
       - key: DATABASE_URL
         fromDatabase:
-          name: ops-exception-staging-db
+          name: ops-exception-db-kqj5
           property: connectionString
       - key: ENVIRONMENT
         value: staging
@@ -25,6 +25,10 @@ services:
         value: "10000"
       - key: SESSION_SECRET_KEY
         generateValue: true
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
       - key: BANK_FINGERPRINT_SALT
         generateValue: true
       - key: COOKIE_SECURE
@@ -35,10 +39,10 @@ services:
         value: "true"
 
   - type: web
-    name: ops-exception-staging-frontend
+    name: ops-exception-frontend-kqj5
     runtime: docker
     plan: free
-    region: singapore
+    region: oregon
     branch: deploy/staging-rag
     rootDir: frontend
     dockerfilePath: ./Dockerfile
@@ -49,15 +53,23 @@ services:
     envVars:
       - key: BACKEND_URL
         fromService:
-          name: ops-exception-staging-backend
+          name: ops-exception-backend-kqj5
           type: web
           envVarKey: RENDER_EXTERNAL_HOSTNAME
 
 databases:
-  - name: ops-exception-staging-db
+  - name: ops-exception-db-kqj5
     plan: free
-    region: singapore
+    region: oregon
     postgresMajorVersion: "16"
-    databaseName: ops_exception_staging
-    user: ops_exception_staging
-    ipAllowList: []
+    databaseName: ops_exception
+    user: madhav
+    ipAllowList:
+      - cidrBlock: 216.24.60.108/32
+        description: ""
+      - cidrBlock: 216.24.60.109/32
+        description: ""
+      - cidrBlock: 216.24.60.110/32
+        description: ""
+      - cidrBlock: 223.191.89.58/32
+        description: ""
