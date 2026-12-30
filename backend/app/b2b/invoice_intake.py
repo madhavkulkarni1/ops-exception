@@ -139,8 +139,16 @@ async def _find_duplicate(
             candidate_norm = "".join(
                 char for char in (candidate.supplier_invoice_number or "").lower() if char.isalnum()
             )
-            candidate_key = supplier_gstin or candidate.entity_id or (candidate.vendor_name or "").lower()
-            expected_key = supplier_gstin or vendor_id or (supplier_name or "").lower()
+            candidate_key = (
+                candidate.supplier_gstin
+                or candidate.entity_id
+                or (candidate.vendor_name or "").strip().casefold()
+            )
+            expected_key = (
+                supplier_gstin
+                or vendor_id
+                or (supplier_name or "").strip().casefold()
+            )
             if candidate_norm == normalized and candidate_key == expected_key:
                 warnings.append(f"duplicate_normalized_identifier:{candidate.id}")
                 return candidate.id, warnings
