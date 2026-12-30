@@ -225,12 +225,34 @@ def upgrade_sqlite_schema(connection: Connection) -> dict[str, list[str]]:
             if column.name in existing_columns or column.primary_key:
                 continue
             column_ddl = str(CreateColumn(column).compile(dialect=connection.dialect))
+            # SQLite rejects ADD COLUMN with a non-constant default such as
+            # CURRENT_TIMESTAMP. Use a constant only for the ALTER, then backfill
+            # the newly added column with the real timestamp for existing rows.
+            timestamp_backfill = False
+            if connection.dialect.name == "sqlite" and re.search(
+                r"\\bDEFAULT\\s+CURRENT_TIMESTAMP\\b", column_ddl, re.IGNORECASE
+            ):
+                column_ddl = re.sub(
+                    r"\\bDEFAULT\\s+CURRENT_TIMESTAMP\\b",
+                    "DEFAULT '1970-01-01 00:00:00'",
+                    column_ddl,
+                    flags=re.IGNORECASE,
+                )
+                timestamp_backfill = True
             connection.execute(
                 text(
                     f"ALTER TABLE {_quote_sqlite_identifier(table.name)} "
                     f"ADD COLUMN {column_ddl}"
                 )
             )
+            if timestamp_backfill:
+                connection.execute(
+                    text(
+                        f"UPDATE {_quote_sqlite_identifier(table.name)} "
+                        f"SET {_quote_sqlite_identifier(column.name)} = CURRENT_TIMESTAMP "
+                        f"WHERE {_quote_sqlite_identifier(column.name)} = '1970-01-01 00:00:00'"
+                    )
+                )
             existing_columns.add(column.name)
             report["added_columns"].append(f"{table.name}.{column.name}")
 
