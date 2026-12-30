@@ -237,9 +237,10 @@ async def search_business_chunks(
 ) -> list[dict[str, Any]]:
     query_vectors = await _embed_batch([question])
     vector = query_vectors[0]
-    stmt = select(BusinessRAGChunk768).where(BusinessRAGChunk768.tenant_id == tenant_id)
+    filters = [BusinessRAGChunk768.tenant_id == tenant_id]
     if entity_type:
-        stmt = stmt.where(BusinessRAGChunk768.entity_type == entity_type)
+        filters.append(BusinessRAGChunk768.entity_type == entity_type)
+    stmt = select(BusinessRAGChunk768).where(*filters)
 
     if is_postgres_url(settings.database_url):
         # PostgreSQL uses the 768-dim HNSW cosine index and applies every
@@ -248,7 +249,7 @@ async def search_business_chunks(
         ranked = (
             await session.execute(
                 select(BusinessRAGChunk768, distance.label("distance"))
-                .where(*stmt._where_criteria)
+                .where(*filters)
                 .order_by(distance)
                 .limit(limit)
             )
