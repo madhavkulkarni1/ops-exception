@@ -30,6 +30,19 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # A downgrade would discard custom item codes and then make SKU mandatory.
+    # Refuse before schema changes if any receipt relies on item_code alone.
+    connection = op.get_bind()
+    custom_only_count = connection.execute(
+        sa.text("SELECT COUNT(*) FROM goods_receipt_lines WHERE sku IS NULL")
+    ).scalar_one()
+    if custom_only_count:
+        raise RuntimeError(
+            "Cannot downgrade 0009_grn_item_code: "
+            f"{custom_only_count} goods receipt line(s) have no SKU. "
+            "Map them to catalogue SKUs before downgrading."
+        )
+
     with op.batch_alter_table("goods_receipt_lines") as batch:
         batch.drop_constraint("ck_grl_item_identity", type_="check")
         batch.drop_column("item_code")
