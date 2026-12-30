@@ -1,0 +1,21 @@
+﻿Apex Industrial Supplies Pvt. Ltd.
+Accounts Payable Policy
+Version 1.0
+
+Section 1. Purchase Order Variance
+
+A purchase order variance between 0 and 2 percent may proceed if all other invoice validation checks pass.
+
+A variance greater than 2 percent and up to 5 percent requires Accounts Payable review.
+
+A variance greater than 5 percent and up to 10 percent requires Procurement Manager approval.
+
+A variance greater than 10 percent requires Finance Manager approval and documented procurement justification.
+
+Section 2. Duplicate Invoices
+
+Invoices matching an existing invoice number and vendor must be flagged for duplicate review. Payment must not proceed until the duplicate concern is resolved.
+
+Section 3. AI Governance
+
+AI-generated recommendations are advisory only. AI must not independently approve invoices or authorize payments.
