@@ -102,20 +102,27 @@ def _validate_skus(skus: list[str]) -> None:
 def _validate_po_lines(lines: list) -> None:
     seen: set[str] = set()
     for index, line in enumerate(lines, start=1):
-        if line.sku is not None and line.sku not in PRODUCT_SKUS:
+        sku = line.sku.strip() if line.sku else ""
+        item_code = line.item_code.strip() if line.item_code else ""
+        description = line.description.strip() if line.description else ""
+        if sku and sku not in PRODUCT_SKUS:
             raise DomainError(
-                title="Bad Request", detail=f"Unknown SKU: {redact_text(line.sku)}.", status_code=400
+                title="Bad Request", detail=f"Unknown SKU: {redact_text(sku)}.", status_code=400
             )
-        if not line.sku and not (line.item_code and line.description):
+        if not sku and not (item_code and description):
             raise DomainError(
                 title="Bad Request",
                 detail=f"PO line {index} requires a catalog SKU or an item code plus description.",
                 status_code=400,
             )
-        key = line.sku or line.item_code
-        if key in seen:
-            raise DomainError(title="Bad Request", detail="Duplicate item in PO lines.", status_code=400)
-        seen.add(key)
+        identities = {value.casefold() for value in (sku, item_code) if value}
+        if not identities:
+            raise DomainError(
+                title="Bad Request", detail=f"PO line {index} has no valid item identifier.", status_code=400
+            )
+        if identities & seen:
+            raise DomainError(title="Bad Request", detail="Duplicate or ambiguous item identifier in PO lines.", status_code=400)
+        seen.update(identities)
 
 
 def _po_line_records(
@@ -135,8 +142,9 @@ def _po_line_records(
                 tenant_id=tenant_id,
                 po_id=po_id,
                 line_number=line_number,
-                sku=item.sku,
-                item_code=item.item_code or item.sku,
+                sku=item.sku.strip() if item.sku and item.sku.strip() else None,
+                item_code=(item.item_code.strip() if item.item_code and item.item_code.strip() else None)
+                or (item.sku.strip() if item.sku and item.sku.strip() else None),
                 description=item.description,
                 ordered_qty=_qty(item.ordered_qty),
                 unit_price=_money(item.unit_price),
@@ -298,7 +306,7 @@ async def create_goods_receipt(
                 title="Conflict", detail="Duplicate goods receipt source document.", status_code=409
             )
 
-    _validate_skus([line.sku for line in payload.lines if line.sku])
+    _validate_skus([line.sku.strip() for line in payload.lines if line.sku and line.sku.strip()])
     po_lines = (
         await session.scalars(
             select(PurchaseOrderLine)
@@ -330,7 +338,9 @@ async def create_goods_receipt(
                 detail="Accepted plus rejected quantity must equal received quantity.",
                 status_code=400,
             )
-        item_identity = (item.sku or item.item_code or "").strip().casefold()
+        item_sku = item.sku.strip() if item.sku and item.sku.strip() else ""
+        item_code = item.item_code.strip() if item.item_code and item.item_code.strip() else ""
+        item_identity = (item_sku or item_code).casefold()
         po_line = po_line_by_identity.get(item_identity)
         if po_line is None:
             raise DomainError(
