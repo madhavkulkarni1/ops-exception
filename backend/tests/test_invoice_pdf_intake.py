@@ -532,12 +532,12 @@ def test_pgvector_dimensions_and_hnsw_compatibility() -> None:
 
     policy_col = Base.metadata.tables["policy_chunks"].c.embedding
     business_col = Base.metadata.tables["business_rag_chunks_768"].c.embedding
-    assert policy_col.type.dialect_impl(postgresql.dialect()).dim == 1536
+    assert policy_col.type.dialect_impl(postgresql.dialect()).dim == 384
     assert business_col.type.dialect_impl(postgresql.dialect()).dim == 768
     assert isinstance(policy_col.type.dialect_impl(sqlite.dialect()), __import__("sqlalchemy").JSON)
     assert isinstance(business_col.type.dialect_impl(sqlite.dialect()), __import__("sqlalchemy").JSON)
 
-    migration = Path(__file__).resolve().parents[1] / "alembic/versions/0005_invoice_ocr_rag.py"
+    migration = Path(__file__).resolve().parents[1] / "alembic/versions/0007_invoice_ocr_rag.py"
     source = migration.read_text(encoding="utf-8")
     assert 'postgresql_using="hnsw"' in source
     assert 'postgresql_ops={"embedding": "vector_cosine_ops"}' in source
