@@ -261,6 +261,50 @@ async def test_custom_item_code_can_be_received_without_catalog_sku(proc_client:
 
 
 @pytest.mark.asyncio
+async def test_grn_accepts_po_item_code_alias_and_rejects_duplicate_line(
+    proc_client: AsyncClient,
+) -> None:
+    await _login(proc_client)
+    po = await _create_po(
+        proc_client,
+        lines=[
+            {
+                "sku": "SKU-001",
+                "item_code": "ALT-SKU-001",
+                "description": "Alias-bearing component",
+                "ordered_qty": "4",
+                "unit_price": "20.00",
+            }
+        ],
+    )
+    duplicate_line_receipt = await proc_client.post(
+        "/v1/b2b/goods-receipts",
+        json={
+            "grn_number": "GRN-ALIAS-DUP",
+            "po": {"entity_code": po["po_number"]},
+            "lines": [
+                {"item_code": "ALT-SKU-001", "received_qty": "1", "accepted_qty": "1", "rejected_qty": "0"},
+                {"sku": "SKU-001", "received_qty": "1", "accepted_qty": "1", "rejected_qty": "0"},
+            ],
+        },
+    )
+    assert duplicate_line_receipt.status_code == 400
+    assert "once" in duplicate_line_receipt.json()["detail"]
+
+    receipt = await proc_client.post(
+        "/v1/b2b/goods-receipts",
+        json={
+            "grn_number": "GRN-ALIAS-OK",
+            "po": {"entity_code": po["po_number"]},
+            "lines": [
+                {"item_code": "ALT-SKU-001", "received_qty": "2", "accepted_qty": "2", "rejected_qty": "0"}
+            ],
+        },
+    )
+    assert receipt.status_code == 201, receipt.text
+
+
+@pytest.mark.asyncio
 async def test_vendor_registration_duplicates_and_immediate_po_selection(proc_client: AsyncClient) -> None:
     await _login(proc_client)
     created = await proc_client.post(
