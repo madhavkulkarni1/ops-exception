@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class StrictModel(BaseModel):
@@ -42,11 +42,20 @@ class PurchaseOrderStatusIn(StrictModel):
 
 
 class GoodsReceiptLineIn(StrictModel):
-    sku: str
+    sku: str | None = Field(default=None, max_length=32)
+    item_code: str | None = Field(default=None, max_length=64)
     received_qty: Decimal = Field(ge=0)
     accepted_qty: Decimal = Field(ge=0)
     rejected_qty: Decimal = Field(ge=0)
     notes: str | None = None
+
+    @model_validator(mode="after")
+    def require_item_identity(self):
+        if not (self.sku and self.sku.strip()) and not (
+            self.item_code and self.item_code.strip()
+        ):
+            raise ValueError("A goods receipt line requires a SKU or item code.")
+        return self
 
 
 class GoodsReceiptIn(StrictModel):
