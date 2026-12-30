@@ -512,7 +512,7 @@ def test_migration_script_snapshot_handles_current_b2b_schema(tmp_path: Path) ->
                 document_id="doc_1",
                 file_sha256="a" * 64,
                 match_status="matched",
-                review_status="open",
+                review_status="pending_correction",
             )
             insert_row(
                 "invoice_lines",
