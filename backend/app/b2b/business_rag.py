@@ -348,13 +348,22 @@ async def structured_facts(
 
 
 async def business_rag_query(
-    session: AsyncSession, *, tenant_id: str, question: str, limit: int = 5
+    session: AsyncSession,
+    *,
+    tenant_id: str,
+    question: str,
+    limit: int = 5,
+    entity_type: str | None = None,
 ) -> dict[str, Any]:
     """Return grounded chunks, exact SQL facts, and an optional grounded answer."""
     facts = await structured_facts(session, tenant_id=tenant_id)
     try:
         chunks = await search_business_chunks(
-            session, tenant_id=tenant_id, question=question, limit=limit
+            session,
+            tenant_id=tenant_id,
+            question=question,
+            limit=limit,
+            entity_type=entity_type,
         )
     except OllamaClientError as exc:
         return {
