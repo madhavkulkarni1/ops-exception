@@ -47,6 +47,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install Tesseract OCR
+        run: sudo apt-get update && sudo apt-get install --yes tesseract-ocr
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
