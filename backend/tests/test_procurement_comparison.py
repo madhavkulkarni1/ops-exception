@@ -10,7 +10,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-
 from auth_helpers import login_client, seed_user
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
